@@ -607,6 +607,18 @@ function hasFamiliarMenu(date) {
 function earlyStartNotice(date) {
   return E.earlyStartRequired(s.profile, date) ? `<p class="notice">${esc(POLICY.readiness.early_advice)}</p>` : "";
 }
+const mealSlotIcons = new Map([
+  ["Завтрак", "☀️"],
+  ["Обед", "🌤"],
+  ["Полдник", "🍎"],
+  ["Ужин", "🌙"],
+]);
+
+function mealSlotLabel(slot) {
+  const icon = mealSlotIcons.get(slot);
+  return `<span class="meal-slot">${icon ? `<span aria-hidden="true">${icon}</span> ` : ""}${esc(slot)}</span>`;
+}
+
 function todayMealCard(meal, date, isToday) {
   const status = {
     done: "Сохранено",
@@ -617,7 +629,7 @@ function todayMealCard(meal, date, isToday) {
   const allergen = meal.ingredients.some((id) => E.allergenGroups(idx.get(id)).length);
   return `<button class="card item meal-card" data-action="meal:${date}|${esc(meal.id)}">
     <span>
-      <small class="meal-meta">${esc(meal.slot)} · ${status}</small>
+      <small class="meal-meta">${mealSlotLabel(meal.slot)} · ${status}</small>
       <strong>${cap(meal.name)}${meal.newIDs.length ? '&nbsp;<span class="meal-new" role="img" aria-label="Новый продукт">🆕</span>' : ""}</strong>
       ${allergen ? '<small class="meal-allergen">⚠️ Аллерген</small>' : ""}
     </span>
@@ -632,13 +644,13 @@ function todayDiaryCard(row) {
     skipped: "Не пробовали",
     refused: "Отказался",
   }[row.status];
-  const metadata = [row.slot === "-" ? "" : row.slot, status].filter(Boolean).join(" · ");
+  const slot = row.slot && row.slot !== "-" ? mealSlotLabel(row.slot) : "";
   const serving = [row.form, row.quantity].filter((value) => value && value !== "-").join(" · ");
   const note = [row.reaction === "Нет реакции" ? "" : row.reaction, row.comment]
     .filter((value) => value && value !== "-").join(" · ");
   return `<article class="card item meal-card">
     <div>
-      <small class="meal-meta">${esc(metadata)}</small>
+      <small class="meal-meta">${slot}${slot && status ? " · " : ""}${esc(status)}</small>
       <strong>${cap(row.name)}</strong>
       ${serving ? `<small class="meal-meta">${esc(serving)}</small>` : ""}
       ${note ? `<small class="meal-meta">${esc(note)}</small>` : ""}
@@ -732,7 +744,7 @@ function renderMeal(arg) {
     persist().catch(errorMessage);
   }
   app.innerHTML =
-    title(`${dateText(d)} · ${esc(meal.slot)}`, cap(meal.name)) +
+    title(`${dateText(d)} · ${mealSlotLabel(meal.slot)}`, cap(meal.name)) +
     (meal.snapshot.components
       ? meal.snapshot.components.map(details).join("")
       : details(meal.snapshot)) +
