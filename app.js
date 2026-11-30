@@ -178,6 +178,7 @@ async function render() {
     renderQuestion();
     return;
   }
+  if (route === "skip") {renderSkipChoice(arg);return;}
   if (route === "library") {
     renderLibrary();
     return;
@@ -545,37 +546,13 @@ function specificSafety(item) {
     .join("");
 }
 function details(item) {
-  if (item.components) return item.components.map(details).join("");
-  let displayForm = item.form;
-  if (active() && !item.ingredients && s.profile.food_skill === "puree") {
-    displayForm = item.form?.includes("пюре")
-      ? item.form.split(" или ")[0]
-      : "Отдельная инструкция для пюре в источнике не указана; требуется уточнение.";
-  }
-  const ingredients = item.ingredients
-    ?.map(
-      (i) =>
-        `${idx.get(i.food_id)?.name || i.food_id} — ${i.amount ?? "—"} ${i.unit || ""}`,
-    )
-    .join("\n");
-  const allergies = item.ingredients
-    ? item.ingredients.map(
-        (i) => E.allergenGroups(idx.get(i.food_id)).join(", ") || "не указана",
-      )
-    : [E.allergenGroups(item).join(", ") || "не указана"];
-  return (
-    note() +
-    `<div class="card"><p class="eyebrow">${esc(item.category)} · Черновой материал</p><h2>${cap(item.name)}</h2><p>Возрастной ориентир: ${item.min_age ?? "не указан"} мес. Это не обязательная дата введения.</p>${ingredients ? `<h3>Ингредиенты для приготовления</h3><p style="white-space:pre-line">${esc(ingredients)}</p><p class="muted">Закладка для приготовления, не норма съедания.</p>` : ""}<h3>Приготовление и подача</h3><p>${esc(item.how || displayForm || "Не указаны в источнике")}</p>${item.how ? `<p>${esc(item.form)}</p>` : ""}<h3>Условия и безопасность</h3>${specificSafety(item)}<p>${esc((item.condition || "Условия определяются ингредиентами и навыками.").replace("при старте 4–5 мес только по индивидуальному решению врача", "при старте 4–5 мес — при готовности и по решению мамы; рекомендуется обсудить с педиатром"))}</p><p>${esc(item.safety || "См. ограничения ингредиентов. Дополнительные сведения не указаны.")}</p><p>Аллергенность: ${esc([...new Set(allergies)].join(", "))}. Неизвестная маркировка не означает отсутствие аллергена.</p>${item.ingredients ? `<p>Хранение: ${esc(item.storage || "не указано")}. Повторный разогрев: ${esc(item.reheat || "не указано")}.</p>` : ""}<p class="muted">Источники: ${esc(item.sources || "не указаны")}</p>${
-      item.ingredients
-        ? `<details><summary>Ограничения ингредиентов</summary>${item.ingredients
-            .map((i) => {
-              const f = idx.get(i.food_id);
-              return `<h3>${esc(f.name)}</h3><p>${esc(f.condition)}. ${esc(f.safety)}</p>`;
-            })
-            .join("")}</details>`
-        : ""
-    }${item.audit ? `<details><summary>Что требует проверки</summary><ul>${item.audit.map((a) => `<li>${esc(a)}</li>`).join("")}</ul></details>` : ""}</div>`
-  );
+ if(item.components)return item.components.map(details).join("");
+ const foods=item.ingredients?item.ingredients.map(i=>idx.get(i.food_id)).filter(Boolean):[item];
+ const allergens=[...new Set(foods.flatMap(f=>E.allergenGroups(f)))];
+ const allergy=allergens.length?"⚠️ Аллерген: "+allergens.join(", "):foods.some(f=>f.allergen==null)?"Аллергенность не уточнена":"Не относится к распространённым пищевым аллергенам";
+ let form=item.form;
+ if(active()&&!item.ingredients&&s.profile.food_skill==="puree")form=item.form?.includes("пюре")?item.form.split(" или ")[0]:"Способ приготовления пюре в библиотеке не уточнён.";
+ return `<section class="card food-details"><h2>${cap(item.name)}</h2>${item.ingredients?`<h3>Ингредиенты для приготовления</h3><ul>${item.ingredients.map(i=>`<li>${cap(idx.get(i.food_id)?.name)} — ${esc(i.amount??"-")} ${esc(i.unit||"")}</li>`).join("")}</ul><p class="muted">Количество для приготовления, не норма съедания.</p><h3>Как приготовить</h3><p>${esc(item.how||"Рецепт требует уточнения.")}</p>`:""}<h3>Безопасная подача</h3><p>${esc(form||"Форма подачи не уточнена. Не используйте карточку как инструкцию до проверки.")}</p>${specificSafety(item)}${item.safety?`<p class="warning">${esc(item.safety)}</p>`:""}${!item.ingredients?'<p class="muted">Конкретная нарезка и необходимые навыки пока не уточнены.</p>':""}<p class="allergen-label">${esc(allergy)}</p>${item.ingredients?`<details><summary>Безопасность ингредиентов и хранение</summary>${foods.map(f=>`<p><strong>${cap(f.name)}</strong>: ${esc(f.condition||"")} ${esc(f.safety||"")}</p>`).join("")}<p>${esc(item.storage||"Хранение не уточнено")}. ${esc(item.reheat||"Повторный разогрев не уточнён")}.</p></details>`:""}</section>`;
 }
 function renderCard(id) {
   const item = idx.get(id);
@@ -636,7 +613,7 @@ async function renderToday(selected) {
       `${dateText(d)} · ${elapsed ? (s.profile.start_date_known ? "День прикорма " : "День дневника ") + elapsed : s.profile.started || s.profile.start_date_uncertain_legacy ? "Дата начала неизвестна" : "Первый день ещё не начат"}`,
       "Что сегодня на столе?",
     ) +
-    `<p>${esc(s.profile.name)} · ${E.months(s.profile.born, d)} мес.</p>${earlyStartNotice(d)}${nameIssueNotice()}${suggestion ? `<div class="notice"><p>Следующий сценарий по готовности: ${esc(suggestion.text)}. Пюре можно сохранять. Текстура не меняется автоматически.</p><a class="button" href="#settings">Проверить освоенные навыки</a></div>` : ""}${nearing ? `<div class="notice">Пора согласовать следующий месяц. ${button("Посмотреть план", `nextperiod:${E.addDays(p.start, 30)}`)}</div>` : ""}${p?.anchor_pending ? "<p>Первое меню остаётся до фактического кормления. Согласование плана не запускает календарь.</p>" : ""}${p && !p.accepted && (p.ids.length || hasFamiliarMenu(d)) ? '<a class="button primary" href="#plan">Согласовать предварительный план</a>' : ""}${menu.length ? menu.map((m) => `<button class="card item" data-action="meal:${d}|${m.id}"><span><small>${esc(m.slot)} · ${{ done: "Сохранено", skipped: "Не пробовали", refused: "Отказался", pending: "Не отмечено" }[m.status]}</small>${cap(m.name)} ${m.newIDs.length ? "🆕" : ""}<small>${m.newIDs.map((id) => `${cap(idx.get(id).name)}: ${statusText(E.introduction(lib, s, id, d))}`).join(" · ")}${m.ingredients.some((id) => E.allergenGroups(idx.get(id)).length) ? " · ⚠️ Аллерген" : ""}</small></span><span>›</span></button>`).join("") : !p || (!p.ids.length && !hasFamiliarMenu(d)) ? `<div class="card"><h2>План пока не доступен</h2><p>${esc(E.reason(lib, s, d))}</p><a class="button" href="#settings">Проверить профиль</a><a class="button" href="#preparation">Подготовка</a></div>` : p?.accepted ? `<p class="notice">${esc(E.reason(lib, s, d))}</p>` : ""}<p class="muted">${E.months(s.profile.born, d) >= 6 ? POLICY.water.text : "Вопрос воды при раннем старте согласуйте с врачом."} ${esc(POLICY.feeding_reminder)}</p>${E.reminders(
+    `<div class="today-summary"><p>${esc(s.profile.name)} · ${E.months(s.profile.born, d)} мес.</p>${earlyStartNotice(d)}${nameIssueNotice()}${suggestion ? `<details class="notice compact-guidance"><summary>Навыки и текстура</summary><p>${esc(suggestion.text)}. Пюре можно сохранять. Текстура не меняется автоматически.</p><a class="button" href="#settings">Проверить освоенные навыки</a></details>` : ""}${nearing ? `<div class="notice">Пора согласовать следующий месяц. ${button("Посмотреть план", `nextperiod:${E.addDays(p.start, 30)}`)}</div>` : ""}${p?.anchor_pending ? "<p>Первое меню остаётся до фактического кормления. Согласование плана не запускает календарь.</p>" : ""}${p && !p.accepted && (p.ids.length || hasFamiliarMenu(d)) ? '<a class="button primary" href="#plan">Согласовать предварительный план</a>' : ""}</div>${menu.length ? menu.map((m) => `<button class="card item meal-card" data-action="meal:${d}|${m.id}"><span><small>${esc(m.slot)} · ${{ done: "Сохранено", skipped: "Не пробовали", refused: "Отказался", pending: "Не отмечено" }[m.status]}</small><strong>${cap(m.name)}</strong> ${m.newIDs.length ? "🆕" : ""}<small>${m.newIDs.map((id) => `${cap(idx.get(id).name)}: ${statusText(E.introduction(lib, s, id, d))}`).join(" · ")}${m.ingredients.some((id) => E.allergenGroups(idx.get(id)).length) ? " · ⚠️ Аллерген" : ""}</small></span><span>›</span></button>`).join("") : !p || (!p.ids.length && !hasFamiliarMenu(d)) ? `<div class="card"><h2>План пока не доступен</h2><p>${esc(E.reason(lib, s, d))}</p><a class="button" href="#settings">Проверить профиль</a><a class="button" href="#preparation">Подготовка</a></div>` : p?.accepted ? `<p class="notice">${esc(E.reason(lib, s, d))}</p>` : ""}<p class="muted feeding-summary">${E.months(s.profile.born, d) >= 6 ? POLICY.water.text : "Вопрос воды при раннем старте согласуйте с врачом."} ${esc(POLICY.feeding_reminder)} Объём — по аппетиту.</p>${E.reminders(
       s,
       menu,
       d,
@@ -654,6 +631,11 @@ function portionBlock(date, meal) {
   const guide = E.portionGuidance(lib, s, date, meal);
   return `<div class="card lavender"><h3>Ориентир всего приёма пищи</h3><p>${esc(guide.meal)}</p>${guide.new_product ? `<p>Первое знакомство: ${esc(guide.new_product)}.</p>` : ""}${guide.allergen ? `<p class="notice warning">${esc(guide.allergen)}</p>` : ""}<p class="muted">${esc(guide.scope)} Закладка рецепта и фактически съеденное количество учитываются отдельно. Ориентиры требуют медицинской проверки.</p></div>`;
 }
+function renderSkipChoice(arg){
+ const [date,id]=decodeURIComponent(arg||"").split("|");
+ const menu=s.menus[date]||[];if(!menu.some(m=>m.id===id&&m.status==="pending")){go("today/"+date);return;}
+ app.innerHTML=title("Меню дня","Что пропускаем?")+button("Только этот приём",`skip:${date}|${id}`)+button("Весь день",`skipWhole:${date}`)+`<a class="button" href="#meal/${encodeURIComponent(date+"|"+id)}">Назад</a>`;
+}
 function renderMeal(arg) {
   const [d, id] = decodeURIComponent(arg || "").split("|"),
     meal = (d > day() ? E.previewMenu(lib, s, d) : s.menus[d] || []).find((m) => m.id === id);
@@ -668,14 +650,12 @@ function renderMeal(arg) {
     (meal.snapshot.components
       ? meal.snapshot.components.map(details).join("")
       : details(meal.snapshot)) +
-    portionBlock(d, meal) +
+    (meal.newIDs.some(id=>E.allergenGroups(idx.get(id)).length)?`<p class="notice warning">${esc(POLICY.allergens.initial_notice)}</p>`:"") +
     (meal.status === "pending" && d <= day()
       ? button("✅ Поели", `ate:${d}|${id}`, "primary") +
-        button("⏭ Не пробовали", `skip:${d}|${id}`) +
+        button("Пропустили день", `skipChoice:${d}|${id}`) +
         button("Отказался", `refuse:${d}|${id}`) +
-        button("⚠️ Есть реакция", `reaction:${d}|${id}`) +
-        button("Заменить блюдо", `dish:${d}|${id}`) +
-        button("Дали другой продукт", `other:${d}|${id}`)
+        button("Ели другой продукт", `other:${d}|${id}`)
       : `<p>${d > day() ? "Будущий день: только просмотр. Дата и дневник не изменяются." : "Этот приём уже отмечен."}</p>`) +
     `<a class="button" href="#today/${d}">← К меню дня</a>`;
 }
@@ -712,157 +692,38 @@ async function renderPlan(selected) {
 }
 
 function renderEntry() {
-  const d = s.draft?.type === "entry" ? s.draft : null;
-  if (d?.mealID && !s.menus[d.day]) E.getMenu(lib, s, d.day);
-  if (!d) {
-    go("diary");
-    return;
-  }
-  app.innerHTML =
-    title("Дневник", "Что получилось попробовать?") +
-    `<div class="emergency" id="urgent" hidden><strong>Немедленно вызовите скорую помощь по местному номеру (в России — 112).</strong><p>Не ждите сохранения записи или ответа приложения. При нарушении дыхания, отёке языка/горла, удушье нужна срочная помощь.</p></div><form id="entry">${d.consumption_unknown ? '<label><input name="confirm_ate" type="checkbox" required>Подтверждаю, что ребёнок действительно съел продукт</label>' : ""}${field("Дата", "date", d.day, "date", `required max="${day()}" ${d.mealID || (d.slot && d.slot !== "-") ? "readonly" : ""}`)}${field("Фактически съели (через запятую)", "name", d.name, "text", `required maxlength="5000" ${d.planned ? "readonly" : ""}`)}${field("Форма подачи (неизвестно — дефис)", "form", d.form || "-", "text", 'maxlength="1000"')}${field("Фактическое количество (неизвестно — дефис)", "quantity", d.quantity || "-", "text", 'maxlength="1000"')}${select(
-      "Реакция",
-      "reaction",
-      [
-        ["Нет реакции", "Нет реакции"],
-        ["Сыпь", "Сыпь"],
-        ["Рвота", "Рвота"],
-        ["Изменение стула", "Изменение стула"],
-        ["Другое", "Другое"],
-      ],
-      d.reaction || "Нет реакции",
-    )}<label for="symptoms">Симптомы или комментарий (сохраним исходный текст)</label><textarea id="symptoms" name="symptoms" maxlength="5000">${esc(d.symptoms || "")}</textarea><label for="extra_comment">Дополнительный комментарий</label><textarea id="extra_comment" name="extra_comment" maxlength="5000">${esc(d.extra_comment || "")}</textarea><p class="muted">Неизвестные названия сохраняются без рекомендаций. При реакции возможные ингредиенты отправляются на проверку педиатру; приложение не определяет причину.</p>${d.planned ? `<fieldset><legend>Какие компоненты ребёнок действительно съел?</legend>${d.ids.map((id) => `<label><input type="checkbox" name="consumed" value="${id}" ${!d.consumed_ids || d.consumed_ids.includes(id) ? "checked" : ""}>${cap(idx.get(id).name)}</label>`).join("")}</fieldset>` : ""}<label for="suspected">При реакции подозреваемый ингредиент</label><select id="suspected" name="suspected"><option value="">Не знаю — учесть все ингредиенты</option>${(d.ids || []).map((id) => `<option value="${id}" ${d.suspected === id ? "selected" : ""}>${cap(idx.get(id).name)}</option>`).join("")}</select><label for="photo">Фото по желанию — только на устройстве</label><input id="photo" type="file" accept="image/jpeg,image/png,image/webp"><label><input type="checkbox" id="photo-consent">Разрешаю сохранить выбранное фото в дневнике</label>${d.photo ? "<p>Фото сохранено в черновике</p>" : ""}<button class="primary" type="submit">Сохранить запись</button><a class="button" href="#reactions">⚠️ Экстренная памятка</a></form>${home()}<a class="button" href="#${esc(d.returnRoute || (d.mealID ? "meal/"+encodeURIComponent(d.day+"|"+d.mealID) : "diary"))}">Назад</a>`;
-  const form = $("#entry");
-  function syncSuspects() {
-    if(!d.planned)d.ids=[...new Set(E.split(d.name).flatMap(name=>{const r=E.recognizeName(lib,name);return r.status==="resolved"?E.ingredients(lib,r.matches[0].id):[]}))];
-    const actual=d.planned?(d.consumed_ids||d.ids):d.ids,select=$("#suspected");
-    if(d.suspected&&!actual.includes(d.suspected))d.suspected="";
-    select.innerHTML='<option value="">Не знаю — учесть все ингредиенты</option>'+actual.map(id=>`<option value="${esc(id)}" ${d.suspected===id?"selected":""}>${cap(idx.get(id)?.name)}</option>`).join("");
-  }
-  syncSuspects();
-  form.oninput = () => {
-    const f = new FormData(form);
-    Object.assign(d, {
-      day: f.get("date"),
-      name: f.get("name"),
-      form: f.get("form"),
-      quantity: f.get("quantity"),
-      reaction: f.get("reaction"),
-      symptoms: f.get("symptoms"),
-      extra_comment: f.get("extra_comment"),
-      consumed_ids: f.getAll("consumed"),
-      suspected: f.get("suspected"),
-    });
-    syncSuspects();
-    $("#urgent").hidden = !E.emergency(d.symptoms);
-    persist().catch(errorMessage);
-  };
-  form.onchange = form.oninput;
-  $("#photo").onchange = (e) =>
-    run(async () => {
-      if (!$("#photo-consent").checked) {
-        e.target.value = "";
-        throw Error("Сначала разрешите локальное хранение выбранного фото");
-      }
-      d.photo = await localPhoto(e.target.files[0]);
-      await persist();
-      announce("Фото сохранено только на устройстве");
-    });
-  form.onsubmit = (e) => {
-    e.preventDefault();
-    run(async () => {
-      if (E.emergency(d.symptoms)) {
-        $("#urgent").hidden = false;
-        if (
-          !confirm(
-            "Экстренная инструкция показана. Сначала вызовите помощь. Сохранить запись?",
-          )
-        )
-          return;
-      }
-      if (d.planned && d.consumed_ids?.length === 0)
-        throw Error(
-          "Если ребёнок не ел, отметьте «Не пробовали» или «Отказался» в меню дня",
-        );
-      if(!d.planned&&!E.split(d.name).length)throw Error("Укажите, что ребёнок съел, или отметьте пропуск в меню дня.");
-      const names = d.planned ? [d.name] : E.split(d.name),
-        matches = names.map((n) => E.resolve(lib, n)),
-        ids = [
-          ...new Set(
-            matches
-              .filter((r) => r.length === 1)
-              .flatMap((r) => E.ingredients(lib, r[0].id)),
-          ),
-        ];
-      if (
-        !d.planned &&
-        matches.some((r) => r.length !== 1) &&
-        !confirm(
-          "Есть неизвестные или неоднозначные названия. Сохранить как непроверенную запись без рекомендаций?",
-        )
-      )
-        return;
-      const hasReaction =
-        d.reaction !== "Нет реакции" || E.emergency(d.symptoms);
-      const reaction = hasReaction
-        ? d.symptoms?.trim()
-          ? d.symptoms
-          : d.reaction
-        : "Нет реакции";
-      const comment = [d.extra_comment, hasReaction ? "" : d.symptoms]
-        .filter(Boolean)
-        .join("\n");
-      if (d.editID) {
-        const old = s.diary.find((r) => r.id === d.editID);
-        if (!old) throw Error("Запись не найдена");
-        if (d.day > day() || !E.validDate(d.day)) throw Error("Проверьте дату");
-        const before = structuredClone(old);
-        Object.assign(old, {
-          name: d.name,
-          day: d.day,
-          form: d.form || "-",
-          quantity: d.quantity || "-",
-          reaction,
-          status: "eaten",
-          consumption_unknown: false,
-          comment,
-          ingredients: d.planned ? d.consumed_ids || d.ids : ids,
-          photo: d.photo || null,
-        });
-        if (reaction !== "Нет реакции" && reaction !== "-")
-          ids.forEach((id) => (s.decisions[id] = "pending"));
-        s.changes.push({
-          at: new Date().toISOString(),
-          action: "edit",
-          id: old.id,
-          before,
-          after: structuredClone(old),
-        });
-      } else
-        E.record(lib, s, {
-          day: d.day,
-          mealID: d.mealID,
-          name: d.name,
-          form: d.form,
-          quantity: d.quantity,
-          reaction,
-          comment,
-          ids: d.planned ? d.consumed_ids || d.ids : ids,
-          suspected: d.suspected ? [d.suspected] : undefined,
-          photo: d.photo || null,
-          unplanned: !d.planned,
-          token: d.token,
-        });
-      if(hasReaction && !d.planned) for(let n=0;n<matches.length;n++) if(matches[n].length!==1&&!E.isEmptyName(names[n])) {
-        s.unknown_reactions ||= [];s.unknown_reactions.push({term:names[n],rowID:d.editID||s.diary.at(-1)?.id});
-      }
-      E.refreshPeriods(lib, s);
-      s.draft = null;
-      await persist();
-      announce("Запись внесена в дневник");
-      go("diary");
-    });
-  };
+ const d=s.draft?.type==="entry"?s.draft:null;if(!d){go("diary");return;}
+ d.originDay ||= d.day;d.ids ||= [...(d.ingredients||[])];d.consumed_ids ||= [...(d.ids||[])];
+ if(!d.v23_entry_normalized){d.symptoms=[d.symptoms,d.extra_comment].filter(Boolean).filter((v,i,a)=>a.indexOf(v)===i).join("\n");d.v23_entry_normalized=true;}
+ const reactions=["Нет реакции","Покраснение кожи","Сыпь","Крапивница","Отёк","Рвота","Изменение стула","Затруднённое дыхание","Другая реакция"];
+ if(d.reaction==="Другое")d.reaction="Другая реакция";
+ if(!d.reaction||d.reaction==="-")d.reaction="Нет реакции";
+ if(!reactions.includes(d.reaction)){d.symptoms ||= d.reaction;d.reaction="Другая реакция";}
+ const selectedForms=(d.form||"").toLocaleLowerCase("ru").split(", ");
+ const chips=()=>d.consumed_ids.map(id=>`<span class="food-chip">${cap(idx.get(id)?.name)} ${button("×",`removeIngredient:${id}`)}</span>`).join("");
+ app.innerHTML=title("Дневник","Что получилось попробовать?")+`<form id="entry">${d.consumption_unknown?'<label><input name="confirm_ate" type="checkbox" required>Подтверждаю, что ребёнок действительно съел продукт</label>':""}${field("Дата","date",d.day,"date",`required max="${day()}"`)}<label>Продукты</label>${d.planned?`<div class="food-chips">${chips()}</div>`:field("Фактически съели (через запятую)","name",d.name,"text",'required maxlength="5000"')}<div id="urgent" class="emergency" hidden></div>${select("Реакция","reaction",reactions.map(r=>[r,r]),d.reaction||"Нет реакции")}<div id="reaction-advice" class="notice lavender" hidden></div><fieldset><legend>Форма подачи</legend>${["Пюре","Кусочки"].map(v=>`<label><input name="serving" type="checkbox" value="${v}" ${selectedForms.includes(v.toLocaleLowerCase("ru"))?"checked":""}>${v}</label>`).join("")}</fieldset><label for="symptoms">Комментарий (необязательно)</label><textarea id="symptoms" name="symptoms" maxlength="5000">${esc(d.symptoms||d.extra_comment||"")}</textarea><label for="suspected">Продукт на проверку врачу (необязательно)</label><input id="suspected" name="suspected_name" list="suspected-options" value="${esc(d.suspected_name||idx.get(d.suspected)?.name||"")}" maxlength="500"><datalist id="suspected-options"></datalist><div id="reaction-photo" hidden><details><summary>Фото реакции — по желанию</summary><label for="photo">Фото только на устройстве</label><input id="photo" type="file" accept="image/jpeg,image/png,image/webp"><label><input type="checkbox" id="photo-consent">Разрешаю сохранить выбранное фото в дневнике</label>${d.photo?"<p>Фото сохранено в черновике</p>":""}</details></div><button class="primary" type="submit">Сохранить</button><a class="button" href="#${esc(d.returnRoute||(d.mealID?"meal/"+encodeURIComponent(d.originDay+"|"+d.mealID):"diary"))}">Назад</a></form>`;
+ const form=$("#entry");
+ function actualIDs(){if(d.planned)return d.consumed_ids;return [...new Set(E.split(d.name).flatMap(n=>{const r=E.recognizeName(lib,n);return r.status==="resolved"?E.ingredients(lib,r.matches[0].id):[]}))];}
+ function advice(){const guide=E.reactionGuidance(d.reaction,d.symptoms);$("#urgent").hidden=!guide.urgent;$("#urgent").textContent=guide.urgent?guide.text:"";$("#reaction-advice").hidden=!guide.text||guide.urgent;$("#reaction-advice").textContent=guide.text;$("#reaction-photo").hidden=d.reaction==="Нет реакции"&&!guide.urgent;$("#suspected-options").innerHTML=actualIDs().map(id=>`<option value="${esc(idx.get(id)?.name)}">`).join("");}
+ form.oninput=(event)=>{const f=new FormData(form);Object.assign(d,{day:f.get("date"),name:d.planned?d.name:f.get("name"),form:f.getAll("serving").join(", ")||(event?.target?.name==="serving"?"-":d.form||"-"),reaction:f.get("reaction"),symptoms:f.get("symptoms"),suspected_name:f.get("suspected_name")});advice();persist().catch(errorMessage);};form.onchange=form.oninput;advice();
+ $("#photo").onchange=e=>run(async()=>{if(!$("#photo-consent").checked){e.target.value="";throw Error("Сначала разрешите локальное хранение выбранного фото");}d.photo=await localPhoto(e.target.files[0]);await persist();announce("Фото сохранено только на устройстве");});
+ form.onsubmit=e=>{e.preventDefault();run(async()=>{
+  const guide=E.reactionGuidance(d.reaction,d.symptoms);if(guide.urgent&&!confirm("Экстренная инструкция показана. Сначала вызовите помощь. Сохранить запись?"))return;
+  const ids=actualIDs();if(d.planned&&!ids.length)throw Error("Если ребёнок не ел, отметьте отказ или пропуск в меню дня.");
+  const names=d.planned?ids.map(id=>idx.get(id).name):E.split(d.name);if(!names.length)throw Error("Укажите, что ребёнок съел.");
+  const unknown=names.filter(n=>E.recognizeName(lib,n).status!=="resolved");if(unknown.length&&!confirm("Есть неизвестные или неоднозначные названия. Сохранить как непроверенную запись без рекомендаций?"))return;
+  const hasReaction=d.reaction!=="Нет реакции"||guide.urgent,reaction=hasReaction?(d.reaction==="Нет реакции"?d.symptoms:d.reaction):"Нет реакции",name=names.join(", ");
+  const suspect=E.recognizeName(lib,d.suspected_name||"",{foodsOnly:true});
+  if(!E.isEmptyName(d.suspected_name)&&suspect.status!=="resolved"&&!confirm("Название продукта для проверки не уточнено. Сохранить без рекомендаций и уточнить позже?"))return;
+  const suspected=suspect.status==="resolved"?[suspect.matches[0].id]:undefined;
+  let row;
+  if(d.editID){row=s.diary.find(r=>r.id===d.editID);if(!row)throw Error("Запись не найдена");if(!E.validDate(d.day)||d.day>day())throw Error("Проверьте дату");const before=structuredClone(row);Object.assign(row,{name,day:d.day,ingredients:ids,form:d.form||"-",reaction,comment:d.symptoms||"",status:"eaten",consumption_unknown:false,photo:d.photo||null});if(hasReaction)(suspected||ids).forEach(id=>s.decisions[id]="pending");s.changes.push({action:"edit",id:row.id,before,after:structuredClone(row),at:new Date().toISOString()});}
+  else {const moved=d.mealID&&d.day!==d.originDay,source=moved?s.menus[d.originDay]?.find(m=>m.id===d.mealID):null;const saved=E.record(lib,s,{day:d.day,mealID:moved?undefined:d.mealID,name,ids,form:d.form||"-",quantity:d.quantity||"-",reaction,comment:d.symptoms||"",suspected,photo:d.photo||null,unplanned:!d.planned,token:d.mealID||d.token});if(!saved)return;row=s.diary.at(-1);if(moved){row.source_day=d.originDay;row.source_meal_id=d.mealID;row.slot=source?.slot||"-";if(source){source.status="done";s.menus[d.originDay] ||= [];s.menus[d.originDay].push(source);}}}
+  if(suspected){suspected.forEach(id=>s.decisions[id]="pending");row.review_requested=suspected;}
+  const unresolved=[...(hasReaction?unknown:[]),...(!E.isEmptyName(d.suspected_name)&&suspect.status!=="resolved"?[d.suspected_name]:[])];
+  for(const term of new Set(unresolved)){s.unknown_reactions ||= [];s.unknown_reactions.push({term,rowID:row.id});}
+  E.refreshPeriods(lib,s);const back=d.mealID?"today/"+d.originDay:"diary";s.draft=null;await persist();announce("Запись внесена в дневник");go(back);
+ });};
 }
 function renderDiary() {
   const k = E.known(lib, s),
@@ -1305,11 +1166,13 @@ app.addEventListener("click", (e) => {
       s.draft = {
         type: "entry",
         day: d,
+        originDay: d,
         mealID: id,
         planned: action !== "other",
         returnRoute: location.hash.slice(1),
         name: action !== "other" ? m.name : "",
         ids: m.ingredients,
+        consumed_ids: [...m.ingredients],
         form: "-",
         quantity: "-",
         reaction: action === "reaction" ? "Другое" : "Нет реакции",
@@ -1347,6 +1210,13 @@ app.addEventListener("click", (e) => {
       s.changes.push({action:"clarify_name",field:d.field,before,after:[...s.profile[d.field]],at:new Date().toISOString()});delete s.ui.nameFix;E.reconcileProfile(lib,s);await persist();go(s.ui.clarifyReturn||"plan");return;
     }
     if (action === "reloadState") {conflicted=false;s=await load(db);savedSignature=JSON.stringify(s);onboarding=s.draft?.type==="onboarding"?s.draft.answers:null;step=s.draft?.step||0;await render();return;}
+    if(action==="removeIngredient"){s.draft.consumed_ids=s.draft.consumed_ids.filter(id=>id!==value);await persist();renderEntry();return;}
+    if(action==="skipChoice"){
+      const [date,id]=value.split("|"),pending=(s.menus[date]||[]).filter(m=>m.status==="pending");
+      if((s.menus[date]||[]).length>1){go("skip/"+encodeURIComponent(value));return;}
+      E.record(lib,s,{day:date,mealID:id,skip:true});await persist();go("today/"+date);return;
+    }
+    if(action==="skipWhole"){E.skipDay(lib,s,value);await persist();go("today/"+value);return;}
     if (action === "skip" || action === "refuse") {
       const [d, id] = value.split("|");
       E.record(lib, s, {

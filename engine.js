@@ -3,7 +3,7 @@ export { recognizeName, isEmptyName };
 import { POLICY } from "./policy.js";
 import { RULES, TUNING } from "./rules.js";
 // Browser port of bot/prikorm/meal_service.py. No Telegram, network or storage calls.
-export const PLANNER_VERSION = "cycles-2026-11-28.1";
+export const PLANNER_VERSION = "cycles-2026-11-30.1";
 // Disposable projections never migrate plans or recursively build more projections.
 const projections = new WeakSet();
 const previews = new WeakMap();
@@ -750,10 +750,11 @@ function projectPeriod(lib, s, period, from) {
   period.deferred_ids = candidates.filter((id) => !ids.includes(id));
   period.planning_version = PLANNER_VERSION;
   period.projected_from = start;
+  period.planning_mode = s.profile.introduction_mode || POLICY.introduction.default_mode;
   period.initial_ids ||= [...ids];
 }
 function ensurePeriod(lib, s, period, from) {
-  if (projections.has(s) || period.planning_version === PLANNER_VERSION) return;
+  if (projections.has(s) || (period.planning_version === PLANNER_VERSION && (period.planning_mode || "conservative") === (s.profile.introduction_mode || POLICY.introduction.default_mode))) return;
   const before = structuredClone(period);
   period.legacy_plans ||= [];
   period.legacy_plans.push({ ids: before.ids, initial_ids: before.initial_ids,
@@ -764,7 +765,7 @@ function ensurePeriod(lib, s, period, from) {
     ...(before.initial_ids || before.ids).filter((id) => known(lib, s, from).has(id)),
     ...period.ids,
   ])];
-  period.accepted = before.accepted && JSON.stringify(before.ids) === JSON.stringify(period.ids);
+  period.accepted = before.accepted && (JSON.stringify(before.ids) === JSON.stringify(period.ids) || !before.ids.length && period.ids.every(id=>(before.initial_ids||[]).includes(id)));
   period.revision = (period.revision || 0) + 1;
   s.changes.push({ action: "migrate_cycle_plan", at: new Date().toISOString(),
     start: period.start, before: before.ids, after: [...period.ids] });
@@ -778,6 +779,7 @@ export function upgradePlanning(lib, s, from = today(s.profile?.zone)) {
 }
 export function refreshPeriods(lib, s, from = today(s.profile?.zone)) {
   for (const p of s.periods) {
+    if ((p.anchor_pending || addDays(p.start,30)>from) && !projections.has(s) && (p.planning_mode || "conservative") !== (s.profile.introduction_mode || POLICY.introduction.default_mode)) ensurePeriod(lib,s,p,from);
     if (addDays(p.start, 30) <= from && !p.anchor_pending) continue;
     const date = p.start > from ? p.start : from,
       end = addDays(p.start, 29),
@@ -882,10 +884,8 @@ export function nextIntroduction(lib, s, p, day) {
         POLICY.introduction.overlap_on_day - 1 &&
       !allergenGroups(first).length
     ) {
-      const second = pool.find(
-        (f) => !active.includes(f) && !allergenGroups(f).length,
-      );
-      if (second) result.push(second);
+      const second = pool.find((f) => !active.includes(f));
+      if (second && !allergenGroups(second).length) result.push(second);
     }
     return result;
   }
@@ -901,11 +901,11 @@ export function getMenu(lib, s, day = today(s.profile?.zone)) {
   const completed = (s.menus[day] || []).filter((m) => m.status !== "pending");
   if (!ready(s.profile, day)) return completed;
   for (const row of s.diary.filter(
-    (r) => r.day === day && r.slot !== "-" && r.token === `${day}:${r.slot}`,
+    (r) => (r.day === day && r.slot !== "-" && r.token === `${day}:${r.slot}`) || r.source_day === day && r.source_meal_id,
   ))
-    if (!completed.some((m) => m.id === row.token))
+    if (!completed.some((m) => m.id === (row.source_meal_id || row.token)))
       completed.push({
-        id: row.token,
+        id: row.source_meal_id || row.token,
         slot: row.slot,
         key: row.dish_id || "",
         name: row.name,
@@ -1698,4 +1698,14 @@ export function changeMeal(lib,s,date,mealID,mode,key,now=today(s.profile?.zone)
  if(p)p.initial_ids=[...new Set([...(p.initial_ids||[]).filter(id=>k.has(id)),...p.ids])];
  getMenu(lib,s,date);
  return true;
+}
+
+export function skipDay(lib,s,date,now=today(s.profile?.zone)) {
+ const pending=getMenu(lib,s,date).filter(m=>m.status==="pending");
+ for(const m of pending){s.menus[date] ||= [];if(!s.menus[date].some(old=>old.id===m.id))s.menus[date].push(m);record(lib,s,{day:date,mealID:m.id,skip:true},now);}
+ return pending.length;
+}
+export function reactionGuidance(symptom,text="") {
+ const urgent=emergency(symptom+" "+text)||["Отёк","Затруднённое дыхание"].includes(symptom);
+ return {urgent,text:urgent ? "Немедленно вызовите скорую помощь по местному номеру (в России — 112). Не ждите сохранения записи. Прекратите кормление." : symptom && symptom!=="Нет реакции" ? "Прекратите предлагать подозреваемый продукт и свяжитесь с педиатром. Если появляются затруднённое дыхание, отёк языка или горла, резкая слабость — немедленно вызывайте скорую помощь (в России — 112)." : ""};
 }

@@ -437,3 +437,12 @@ nav {
 #status {
   bottom: calc(100px + var(--safe-bottom));
 }
+
+/* V2.3: daily menu first, compact guidance; safe-area rules remain above. */
+.today-summary {font-size:.85rem;line-height:1.4}.today-summary .notice {padding:10px;margin:8px 0}.today-summary p {margin:8px 0}
+.meal-card {border:1px solid #cbbbdc;box-shadow:0 3px 14px #77608d12;min-height:92px}.meal-card strong {display:block;font-size:1.12rem;margin:6px 0}.meal-card small:first-child {font-weight:700;color:#67507e}
+.food-details {font-size:.95rem}.food-details h3 {font-size:1rem;margin:12px 0 6px}.food-details p {margin:8px 0}.food-details .notice {padding:10px}
+.food-chips {display:flex;flex-wrap:wrap;gap:8px}.food-chip {display:inline-flex;align-items:center;gap:6px;padding:4px 8px;border-radius:18px;background:#eee5f6}.food-chip button {min-width:44px;min-height:44px;margin:0;padding:4px}
+#reaction-advice {background:#e9ddf4;color:#382647}#entry fieldset {margin:14px 0}#entry>button,#entry>.button {margin-top:16px}
+
+.feeding-summary {font-size:.8rem;line-height:1.45}.compact-guidance>summary {padding:2px 0;font-size:.85rem}
