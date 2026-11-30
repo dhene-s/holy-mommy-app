@@ -607,12 +607,12 @@ function hasFamiliarMenu(date) {
 function earlyStartNotice(date) {
   return E.earlyStartRequired(s.profile, date) ? `<p class="notice">${esc(POLICY.readiness.early_advice)}</p>` : "";
 }
-function todayMealCard(meal, date) {
+function todayMealCard(meal, date, isToday) {
   const status = {
     done: "Сохранено",
     skipped: "Не пробовали",
     refused: "Отказался",
-    pending: "Не отмечено",
+    pending: isToday ? "Не отмечено" : "Запланировано",
   }[meal.status];
   const allergen = meal.ingredients.some((id) => E.allergenGroups(idx.get(id)).length);
   return `<button class="card item meal-card" data-action="meal:${date}|${esc(meal.id)}">
@@ -625,11 +625,35 @@ function todayMealCard(meal, date) {
   </button>`;
 }
 
+function todayDiaryCard(row) {
+  const status = {
+    eaten: "Поели",
+    offered: "Было предложено",
+    skipped: "Не пробовали",
+    refused: "Отказался",
+  }[row.status];
+  const metadata = [row.slot === "-" ? "" : row.slot, status].filter(Boolean).join(" · ");
+  const serving = [row.form, row.quantity].filter((value) => value && value !== "-").join(" · ");
+  const note = [row.reaction === "Нет реакции" ? "" : row.reaction, row.comment]
+    .filter((value) => value && value !== "-").join(" · ");
+  return `<article class="card item meal-card">
+    <div>
+      <small class="meal-meta">${esc(metadata)}</small>
+      <strong>${cap(row.name)}</strong>
+      ${serving ? `<small class="meal-meta">${esc(serving)}</small>` : ""}
+      ${note ? `<small class="meal-meta">${esc(note)}</small>` : ""}
+    </div>
+  </article>`;
+}
+
 async function renderToday(selected) {
-  const date = E.validDate(selected) ? selected : day();
-  const period = E.currentPeriod(lib, s, date);
-  const menu = E.previewMenu(lib, s, date);
-  await persist();
+  const today = day();
+  const date = E.validDate(selected) ? selected : today;
+  const isToday = date === today;
+  const isPast = date < today;
+  const period = isToday ? E.currentPeriod(lib, s, date) : null;
+  const menu = isPast ? [] : E.previewMenu(lib, s, date, today);
+  if (isToday) await persist();
 
   const age = E.months(s.profile.born, date);
   const suggestion = E.textureSuggestion(s.profile, date);
@@ -638,20 +662,31 @@ async function renderToday(selected) {
   const reason = E.reason(lib, s, date);
   const safetyNotice = nameIssueNotice();
   const medicalRisk = s.profile.risk !== "no" || !s.profile.ready;
-  const eveningReminder = date === day() && E.reminders(s, menu, date).find((r) => r.kind === "evening");
+  const eveningReminder = isToday && E.reminders(s, menu, date).find((r) => r.kind === "evening");
   const water = age >= POLICY.readiness.standard_months
     ? POLICY.water.text
     : "Вопрос воды при раннем старте согласуйте с врачом.";
-  const mealCards = menu.length ? menu.map((meal) => todayMealCard(meal, date)).join("")
-    : needsPlan ? "" : `<div class="card"><h2>План пока недоступен</h2><p>${esc(reason)}</p>
+  let mealCards;
+  if (isPast) {
+    mealCards = s.diary.filter((row) => row.day === date).map(todayDiaryCard).join("") ||
+      '<p class="notice">За этот день нет записей в дневнике.</p>';
+  } else if (menu.length) {
+    mealCards = menu.map((meal) => todayMealCard(meal, date, isToday)).join("");
+  } else if (!isToday) {
+    mealCards = '<p class="notice">На этот день меню пока не запланировано.</p>';
+  } else if (!needsPlan) {
+    mealCards = `<div class="card"><h2>План пока недоступен</h2><p>${esc(reason)}</p>
       <a class="button" href="#settings">Проверить профиль</a>
       <a class="button" href="#preparation">Подготовка</a></div>`;
+  } else {
+    mealCards = "";
+  }
 
   app.innerHTML = `<div class="today-screen">
     <h1 class="today-heading">Что сегодня на столе?</h1>
     <p class="today-child">${esc(s.profile.name)} · ${age} мес.</p>
     ${safetyNotice}
-    ${medicalRisk && (menu.length || needsPlan) ? `<p class="notice warning">${esc(reason)}</p>` : ""}
+    ${medicalRisk && (menu.length || needsPlan || date > today) ? `<p class="notice warning">${esc(reason)}</p>` : ""}
     <div class="today-meals">
       ${mealCards}
       ${needsPlan ? '<a class="button primary" href="#plan">Согласовать предварительный план</a>' : ""}
@@ -666,8 +701,12 @@ async function renderToday(selected) {
     ${eveningReminder ? `<p class="today-reminder">${esc(eveningReminder.text)}. <a href="#diary">Открыть дневник</a></p>` : ""}
     ${nearing ? `<div class="notice">Пора согласовать следующий месяц. ${button("Посмотреть план", `nextperiod:${E.addDays(period.start, 30)}`)}</div>` : ""}
     <div class="today-date">
-      <time datetime="${date}">${dateText(date)}</time>
-      <div class="row">${button("← День раньше", `day:${E.addDays(date, -1)}`)}${button("День вперёд →", `day:${E.addDays(date, 1)}`)}</div>
+      <div class="today-date-controls" role="group" aria-label="Выбор дня">
+        <button data-action="day:${E.addDays(date, -1)}" aria-label="Предыдущий день">←</button>
+        <time datetime="${date}" aria-live="polite">${dateText(date)}</time>
+        <button data-action="day:${E.addDays(date, 1)}" aria-label="Следующий день">→</button>
+      </div>
+      ${isToday ? "" : button("Вернуться к сегодня", "day:today")}
     </div>
   </div>`;
 }
@@ -688,8 +727,10 @@ function renderMeal(arg) {
     go("today");
     return;
   }
-  s.ui.lastMeal = { day: d, id };
-  persist().catch(errorMessage);
+  if (d <= day()) {
+    s.ui.lastMeal = { day: d, id };
+    persist().catch(errorMessage);
+  }
   app.innerHTML =
     title(`${dateText(d)} · ${esc(meal.slot)}`, cap(meal.name)) +
     (meal.snapshot.components
@@ -1189,9 +1230,7 @@ app.addEventListener("click", (e) => {
       return;
     }
     if (action === "day") {
-      s.ui.lastMeal = null;
-      await persist();
-      go("today/" + value);
+      go(value === "today" ? "today" : "today/" + value);
       return;
     }
     if (action === "meal") {

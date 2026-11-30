@@ -486,7 +486,20 @@ nav {
   font-size: .8125rem;
 }
 .today-reminder { margin: 8px 0; }
-.today-date { margin-top: 12px; }
+.today-date {
+  margin-top: 12px;
+  text-align: center;
+}
+.today-date-controls {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 8px;
+}
+.today-date-controls button {
+  min-width: 46px;
+  margin: 0;
+}
 
 .food-details {font-size:.95rem}.food-details h3 {font-size:1rem;margin:12px 0 6px}.food-details p {margin:8px 0}.food-details .notice {padding:10px}
 .food-chips {display:flex;flex-wrap:wrap;gap:8px}.food-chip {display:inline-flex;align-items:center;gap:6px;padding:4px 8px;border-radius:18px;background:#eee5f6}.food-chip button {min-width:44px;min-height:44px;margin:0;padding:4px}
