@@ -550,9 +550,16 @@ function details(item) {
  const foods=item.ingredients?item.ingredients.map(i=>idx.get(i.food_id)).filter(Boolean):[item];
  const allergens=[...new Set(foods.flatMap(f=>E.allergenGroups(f)))];
  const allergy=allergens.length?"⚠️ Аллерген: "+allergens.join(", "):foods.some(f=>f.allergen==null)?"Аллергенность не уточнена":"Не относится к распространённым пищевым аллергенам";
- let form=item.form;
- if(active()&&!item.ingredients&&s.profile.food_skill==="puree")form=item.form?.includes("пюре")?item.form.split(" или ")[0]:"Способ приготовления пюре в библиотеке не уточнён.";
- return `<section class="card food-details"><h2>${cap(item.name)}</h2>${item.ingredients?`<h3>Ингредиенты для приготовления</h3><ul>${item.ingredients.map(i=>`<li>${cap(idx.get(i.food_id)?.name)} — ${esc(i.amount??"-")} ${esc(i.unit||"")}</li>`).join("")}</ul><p class="muted">Количество для приготовления, не норма съедания.</p><h3>Как приготовить</h3><p>${esc(item.how||"Рецепт требует уточнения.")}</p>`:""}<h3>Безопасная подача</h3><p>${esc(form||"Форма подачи не уточнена. Не используйте карточку как инструкцию до проверки.")}</p>${specificSafety(item)}${item.safety?`<p class="warning">${esc(item.safety)}</p>`:""}${!item.ingredients?'<p class="muted">Конкретная нарезка и необходимые навыки пока не уточнены.</p>':""}<p class="allergen-label">${esc(allergy)}</p>${item.ingredients?`<details><summary>Безопасность ингредиентов и хранение</summary>${foods.map(f=>`<p><strong>${cap(f.name)}</strong>: ${esc(f.condition||"")} ${esc(f.safety||"")}</p>`).join("")}<p>${esc(item.storage||"Хранение не уточнено")}. ${esc(item.reheat||"Повторный разогрев не уточнён")}.</p></details>`:""}</section>`;
+ const form = item.ingredients ? item.form : item.serving_form;
+ const canShowPieces = !active() ||
+   (s.profile.skills_confirmed && ["soft_pieces", "family"].includes(s.profile.food_skill));
+ const pieces = item.serving_pieces && canShowPieces
+   ? `<h4>Если ребёнок справляется с мягкими кусочками</h4><p>${esc(item.serving_pieces)}</p>`
+   : "";
+ const servingNote = item.ingredients ? "" : item.serving_form
+   ? '<p class="muted">Подбирайте текстуру по навыкам ребёнка. Кормите сидя прямо и оставайтесь рядом всё время еды.</p>'
+   : '<p class="muted">Подходящую форму подачи и необходимые навыки ещё сверяем.</p>';
+ return `<section class="card food-details"><h2>${cap(item.name)}</h2>${item.ingredients?`<h3>Ингредиенты для приготовления</h3><ul>${item.ingredients.map(i=>`<li>${cap(idx.get(i.food_id)?.name)} — ${esc(i.amount??"-")} ${esc(i.unit||"")}</li>`).join("")}</ul><p class="muted">Количество для приготовления, не норма съедания.</p><h3>Как приготовить</h3><p>${esc(item.how||"Рецепт требует уточнения.")}</p>`:""}<h3>Безопасная подача</h3><p>${esc(form||"Форма подачи не уточнена. Не используйте карточку как инструкцию до проверки.")}</p>${pieces}${specificSafety(item)}${item.safety?`<p class="warning">${esc(item.safety)}</p>`:""}${servingNote}<p class="allergen-label">${esc(allergy)}</p>${item.ingredients?`<details><summary>Безопасность ингредиентов и хранение</summary>${foods.map(f=>`<p><strong>${cap(f.name)}</strong>: ${esc(f.condition||"")} ${esc(f.safety||"")}</p>`).join("")}<p>${esc(item.storage||"Хранение не уточнено")}. ${esc(item.reheat||"Повторный разогрев не уточнён")}.</p></details>`:""}</section>`;
 }
 function renderCard(id) {
   const item = idx.get(id);
