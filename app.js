@@ -607,31 +607,69 @@ function hasFamiliarMenu(date) {
 function earlyStartNotice(date) {
   return E.earlyStartRequired(s.profile, date) ? `<p class="notice">${esc(POLICY.readiness.early_advice)}</p>` : "";
 }
+function todayMealCard(meal, date) {
+  const status = {
+    done: "Сохранено",
+    skipped: "Не пробовали",
+    refused: "Отказался",
+    pending: "Не отмечено",
+  }[meal.status];
+  const allergen = meal.ingredients.some((id) => E.allergenGroups(idx.get(id)).length);
+  return `<button class="card item meal-card" data-action="meal:${date}|${esc(meal.id)}">
+    <span>
+      <small class="meal-meta">${esc(meal.slot)} · ${status}</small>
+      <strong>${cap(meal.name)}${meal.newIDs.length ? '&nbsp;<span class="meal-new" role="img" aria-label="Новый продукт">🆕</span>' : ""}</strong>
+      ${allergen ? '<small class="meal-allergen">⚠️ Аллерген</small>' : ""}
+    </span>
+    <span aria-hidden="true">›</span>
+  </button>`;
+}
+
 async function renderToday(selected) {
-  const d = E.validDate(selected) ? selected : day(),
-    p = E.currentPeriod(lib, s, d),
-    menu = E.previewMenu(lib, s, d);
+  const date = E.validDate(selected) ? selected : day();
+  const period = E.currentPeriod(lib, s, date);
+  const menu = E.previewMenu(lib, s, date);
   await persist();
-  const suggestion = E.textureSuggestion(s.profile, d);
-  const elapsed = E.feedingDays(s, d),
-    nearing = p && !p.anchor_pending && E.addDays(p.start, 23) <= d;
-  app.innerHTML =
-    title(
-      `${dateText(d)} · ${elapsed ? (s.profile.start_date_known ? "День прикорма " : "День дневника ") + elapsed : s.profile.started || s.profile.start_date_uncertain_legacy ? "Дата начала неизвестна" : "Первый день ещё не начат"}`,
-      "Что сегодня на столе?",
-    ) +
-    `<div class="today-summary"><p>${esc(s.profile.name)} · ${E.months(s.profile.born, d)} мес.</p>${earlyStartNotice(d)}${nameIssueNotice()}${suggestion ? `<details class="notice compact-guidance"><summary>Навыки и текстура</summary><p>${esc(suggestion.text)}. Пюре можно сохранять. Текстура не меняется автоматически.</p><a class="button" href="#settings">Проверить освоенные навыки</a></details>` : ""}${nearing ? `<div class="notice">Пора согласовать следующий месяц. ${button("Посмотреть план", `nextperiod:${E.addDays(p.start, 30)}`)}</div>` : ""}${p?.anchor_pending ? "<p>Первое меню остаётся до фактического кормления. Согласование плана не запускает календарь.</p>" : ""}${p && !p.accepted && (p.ids.length || hasFamiliarMenu(d)) ? '<a class="button primary" href="#plan">Согласовать предварительный план</a>' : ""}</div>${menu.length ? menu.map((m) => `<button class="card item meal-card" data-action="meal:${d}|${m.id}"><span><small>${esc(m.slot)} · ${{ done: "Сохранено", skipped: "Не пробовали", refused: "Отказался", pending: "Не отмечено" }[m.status]}</small><strong>${cap(m.name)}</strong> ${m.newIDs.length ? "🆕" : ""}<small>${m.newIDs.map((id) => `${cap(idx.get(id).name)}: ${statusText(E.introduction(lib, s, id, d))}`).join(" · ")}${m.ingredients.some((id) => E.allergenGroups(idx.get(id)).length) ? " · ⚠️ Аллерген" : ""}</small></span><span>›</span></button>`).join("") : !p || (!p.ids.length && !hasFamiliarMenu(d)) ? `<div class="card"><h2>План пока не доступен</h2><p>${esc(E.reason(lib, s, d))}</p><a class="button" href="#settings">Проверить профиль</a><a class="button" href="#preparation">Подготовка</a></div>` : p?.accepted ? `<p class="notice">${esc(E.reason(lib, s, d))}</p>` : ""}<p class="muted feeding-summary">${E.months(s.profile.born, d) >= 6 ? POLICY.water.text : "Вопрос воды при раннем старте согласуйте с врачом."} ${esc(POLICY.feeding_reminder)} Объём — по аппетиту.</p>${E.reminders(
-      s,
-      menu,
-      d,
-    )
-      .map(
-        (r) =>
-          `<div class="notice"><small>Напоминание внутри приложения</small><p>${r.text}</p><a class="button" href="#${r.route}">Открыть</a></div>`,
-      )
-      .join(
-        "",
-      )}<div class="row">${button("← День раньше", `day:${E.addDays(d, -1)}`)}${button("День вперёд →", `day:${E.addDays(d, 1)}`)}</div>`;
+
+  const age = E.months(s.profile.born, date);
+  const suggestion = E.textureSuggestion(s.profile, date);
+  const nearing = period && !period.anchor_pending && E.addDays(period.start, 23) <= date;
+  const needsPlan = period && !period.accepted && (period.ids.length || hasFamiliarMenu(date));
+  const reason = E.reason(lib, s, date);
+  const safetyNotice = nameIssueNotice();
+  const medicalRisk = s.profile.risk !== "no" || !s.profile.ready;
+  const eveningReminder = date === day() && E.reminders(s, menu, date).find((r) => r.kind === "evening");
+  const water = age >= POLICY.readiness.standard_months
+    ? POLICY.water.text
+    : "Вопрос воды при раннем старте согласуйте с врачом.";
+  const mealCards = menu.length ? menu.map((meal) => todayMealCard(meal, date)).join("")
+    : needsPlan ? "" : `<div class="card"><h2>План пока недоступен</h2><p>${esc(reason)}</p>
+      <a class="button" href="#settings">Проверить профиль</a>
+      <a class="button" href="#preparation">Подготовка</a></div>`;
+
+  app.innerHTML = `<div class="today-screen">
+    <h1 class="today-heading">Что сегодня на столе?</h1>
+    <p class="today-child">${esc(s.profile.name)} · ${age} мес.</p>
+    ${safetyNotice}
+    ${medicalRisk && (menu.length || needsPlan) ? `<p class="notice warning">${esc(reason)}</p>` : ""}
+    <div class="today-meals">
+      ${mealCards}
+      ${needsPlan ? '<a class="button primary" href="#plan">Согласовать предварительный план</a>' : ""}
+    </div>
+    <details class="notice today-guidance">
+      <summary>Рекомендации по прикорму</summary>
+      ${earlyStartNotice(date)}
+      ${suggestion ? `<p>${esc(suggestion.text)}. Пюре можно сохранять. Текстура не меняется автоматически.</p>
+        <a href="#settings">Проверить освоенные навыки</a>` : ""}
+      <p>${esc(water)} ${esc(POLICY.feeding_reminder)} Объём — по аппетиту.</p>
+    </details>
+    ${eveningReminder ? `<p class="today-reminder">${esc(eveningReminder.text)}. <a href="#diary">Открыть дневник</a></p>` : ""}
+    ${nearing ? `<div class="notice">Пора согласовать следующий месяц. ${button("Посмотреть план", `nextperiod:${E.addDays(period.start, 30)}`)}</div>` : ""}
+    <div class="today-date">
+      <time datetime="${date}">${dateText(date)}</time>
+      <div class="row">${button("← День раньше", `day:${E.addDays(date, -1)}`)}${button("День вперёд →", `day:${E.addDays(date, 1)}`)}</div>
+    </div>
+  </div>`;
 }
 
 function portionBlock(date, meal) {
