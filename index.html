@@ -22,12 +22,14 @@
     <link rel="icon" href="./icon.svg" />
     <link rel="apple-touch-icon" href="./icon-192.png" />
     <link rel="stylesheet" href="./style.css" />
+    <link rel="stylesheet" href="./story-theme.css" />
+    <script src="./bootstrap.js"></script>
     <title>Holy Mommy · Прикорм</title>
   </head>
   <body>
     <header>
-      <a href="#today" class="brand">holy mommy <span>💜</span></a
-      ><span class="badge">V2.3.4 · Тест</span>
+      <a href="#today" class="brand"><span class="classic-only">holy mommy 💜</span><span class="story-only story-brand">Holy Mommy <svg aria-hidden="true"><use href="./story-icons.svg#heart"></use></svg></span></a
+      ><span class="badge">V2.4 · Тест</span>
     </header>
     <main id="app" tabindex="-1" data-booting="true">
       <h1>Маленькие шаги к большой еде</h1>
@@ -35,12 +37,11 @@
     </main>
     <p id="status" role="status" aria-live="polite"></p>
     <nav aria-label="Основные разделы">
-      <a href="#today">☀️<span>Сегодня</span></a
-      ><a href="#plan">📅<span>План на месяц</span></a
-      ><a href="#diary">📖<span>Дневник</span></a
-      ><a href="#settings">⚙️<span>Настройки</span></a>
+      <a href="#today"><span class="classic-only" aria-hidden="true">☀️</span><svg class="story-only story-nav-icon" aria-hidden="true"><use href="./story-icons.svg#today"></use></svg><span class="nav-label">Сегодня</span></a
+      ><a href="#plan"><span class="classic-only" aria-hidden="true">📅</span><svg class="story-only story-nav-icon" aria-hidden="true"><use href="./story-icons.svg#plan"></use></svg><span class="nav-label">План на месяц</span></a
+      ><a href="#diary"><span class="classic-only" aria-hidden="true">📖</span><svg class="story-only story-nav-icon" aria-hidden="true"><use href="./story-icons.svg#diary"></use></svg><span class="nav-label">Дневник</span></a
+      ><a href="#settings"><span class="classic-only" aria-hidden="true">⚙️</span><svg class="story-only story-nav-icon" aria-hidden="true"><use href="./story-icons.svg#settings"></use></svg><span class="nav-label">Настройки</span></a>
     </nav>
-    <script src="./bootstrap.js"></script>
     <script src="./pdf-lib.min.js"></script>
     <script src="./fontkit.min.js"></script>
     <script type="module" src="./app.js"></script>

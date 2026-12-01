@@ -81,6 +81,27 @@ function cards(items) {
     )
     .join("");
 }
+const categoryIllustrations = new Map([
+  ["Овощи", "broccoli"], ["Фрукты и ягоды", "pear"], ["Крупы и злаки", "grain"],
+  ["Рыба и морепродукты", "fish"], ["Яйца", "egg"], ["Мясо и птица", "poultry"],
+]);
+const productIllustrations = new Map([
+  ["кабачок", "zucchini"], ["цукини", "zucchini"], ["брокколи", "broccoli"],
+  ["груша", "pear"], ["яблоко", "apple"], ["морковь", "carrot"],
+  ["тыква", "pumpkin"], ["цветная капуста", "cauliflower"], ["банан", "banana"],
+  ["виноград", "grapes"], ["индейка", "poultry"], ["курица", "poultry"],
+]);
+
+function storyIcon(symbol, className) {
+  return `<svg class="story-only ${className}" aria-hidden="true" focusable="false"><use href="./story-icons.svg#${symbol}"></use></svg>`;
+}
+
+function foodIllustration(item, className) {
+  const symbol = productIllustrations.get(item?.name?.toLowerCase()) ||
+    categoryIllustrations.get(item?.category) || "basket";
+  return storyIcon(symbol, className);
+}
+
 function title(kicker, text) {
   return `<p class="eyebrow">${kicker}</p><h1>${text}</h1>`;
 }
@@ -169,6 +190,7 @@ async function render() {
   if (!s) return;
   let [route, arg] = location.hash.slice(1).split("/");
   route ||= "today";
+  app.dataset.screen = route;
   document
     .querySelectorAll("nav a")
     .forEach((a) =>
@@ -202,7 +224,7 @@ async function render() {
   if (!active()) {
     app.innerHTML =
       title("Прикорм · с заботой", "Маленькие шаги<br>к большой еде") +
-      `<div class="card lavender"><h2>Ваш спокойный помощник</h2><p>Анкета, гибкий план питания и дневник — на вашем телефоне. Без аккаунта, сервера и передачи ответов.</p></div>${note()}${button(onboarding ? "Продолжить анкету" : "Начать знакомство", "begin", "primary wide")}<a class="button wide" href="#library">📚 Библиотека · 119 продуктов и 216 рецептов</a><a class="button wide" href="#reactions">⚠️ Памятка по реакциям</a><p class="muted">Материалы предварительные. Они помогают проверить приложение, а не заменяют консультацию врача.</p>`;
+      `<div class="card lavender story-welcome"><img class="story-only story-welcome-art" src="./story-mother.webp" alt="" width="210" height="210"><h2>Ваш спокойный помощник</h2><p>Анкета, гибкий план питания и дневник — на вашем телефоне. Без аккаунта, сервера и передачи ответов.</p></div>${note()}${button(onboarding ? "Продолжить анкету" : "Начать знакомство", "begin", "primary wide")}<a class="button wide" href="#library">📚 Библиотека · 119 продуктов и 216 рецептов</a><a class="button wide" href="#reactions">⚠️ Памятка по реакциям</a><p class="muted">Материалы предварительные. Они помогают проверить приложение, а не заменяют консультацию врача.</p>`;
     return;
   }
   if (route === "swap") renderSwap(arg);
@@ -232,6 +254,7 @@ function renderQuestion() {
   if (!a.consent) {
     app.innerHTML =
       title("Перед началом", "Согласие на хранение данных") +
+      '<img class="story-only story-consent-art" src="./story-mother.webp" alt="" width="150" height="150">' +
       `<p>${E.NOTICE}</p><p>Анкета, дневник, реакции и выбранные фотографии хранятся только на устройстве. Передачи в облако нет. Данные можно удалить в настройках. При очистке браузера они могут потеряться.</p><form id="consent"><label><input type="checkbox" required>Разрешаю локальное хранение данных для плана и дневника</label><button class="primary">Продолжить</button></form>${button("Не согласен(на)", "decline")}<a class="button" href="#library">Библиотека без анкеты</a>`;
     $("#consent").onsubmit = (e) => {
       e.preventDefault();
@@ -499,7 +522,7 @@ function renderQuestion() {
 }
 
 function summary(a) {
-  return `<div class="card"><h2>${esc(a.name)}</h2><p>Дата рождения: ${dateText(a.born)}<br>Готовность: ${a.ready ? "Да" : "Нет"}<br>Прикорм начат: ${a.started ? "Да" : "Нет"}<br>Дата начала: ${dateText(a.feeding_started_on || a.feeding_start_date)}<br>Ввели: ${esc(a.introduced_names.join(", ") || "—")}<br>Ограничения: ${a.risk === "yes" ? "Да" : a.risk === "no" ? "Нет" : "Нужно уточнить"}<br>Исключения: ${esc(a.excluded_names.join(", ") || "—")}<br>Напоминания в приложении: ${a.notifications_requested ? esc(a.time) : "Нет"}</p></div>`;
+  return `<div class="card child-profile"><img class="story-only story-child-art" src="./story-child.webp" alt="" width="96" height="96"><h2>${esc(a.name)}</h2><p>Дата рождения: ${dateText(a.born)}<br>Готовность: ${a.ready ? "Да" : "Нет"}<br>Прикорм начат: ${a.started ? "Да" : "Нет"}<br>Дата начала: ${dateText(a.feeding_started_on || a.feeding_start_date)}<br>Ввели: ${esc(a.introduced_names.join(", ") || "—")}<br>Ограничения: ${a.risk === "yes" ? "Да" : a.risk === "no" ? "Нет" : "Нужно уточнить"}<br>Исключения: ${esc(a.excluded_names.join(", ") || "—")}<br>Напоминания в приложении: ${a.notifications_requested ? esc(a.time) : "Нет"}</p></div>`;
 }
 function renderLibrary() {
   let list = kind === "food" ? lib.foods : lib.recipes;
@@ -512,6 +535,7 @@ function renderLibrary() {
   page = Math.max(0, Math.min(page, Math.ceil(list.length / 20) - 1));
   app.innerHTML =
     title("Библиотека", "Всё о маленькой еде") +
+    '<img class="story-only story-library-art" src="./story-produce.webp" alt="" width="140" height="80">' +
     note() +
     `<div class="row">${button("Продукты · 119", "kind:food", kind === "food" ? "primary" : "")}${button("Рецепты · 216", "kind:recipe", kind === "recipe" ? "primary" : "")}</div>${field("Поиск по названию", "search", search, "search")}<label for="category">Категория</label><select id="category"><option value="">Все категории</option>${cats.map((c) => `<option ${c === category ? "selected" : ""}>${esc(c)}</option>`).join("")}</select><p class="muted">Найдено: ${list.length}. Каталог включает позиции для других возрастов; доступность плана проверяется отдельно.</p><div id="results">${cards(list.slice(page * 20, page * 20 + 20)) || "<p>Ничего не найдено</p>"}</div><div class="row">${page ? button("← Ранее", "page:-1") : ""}${(page + 1) * 20 < list.length ? button("Далее →", "page:1") : ""}</div>${home()}`;
   $("#search").oninput = (e) => {
@@ -545,8 +569,8 @@ function specificSafety(item) {
     .map((t) => `<p class="notice warning">${esc(t)}</p>`)
     .join("");
 }
-function details(item) {
- if(item.components)return item.components.map(details).join("");
+function details(item, hasPageTitle = false) {
+ if(item.components)return item.components.map(component => details(component)).join("");
  const foods=item.ingredients?item.ingredients.map(i=>idx.get(i.food_id)).filter(Boolean):[item];
  const allergens=[...new Set(foods.flatMap(f=>E.allergenGroups(f)))];
  const allergy=allergens.length?"⚠️ Аллерген: "+allergens.join(", "):foods.some(f=>f.allergen==null)?"Аллергенность не уточнена":"Не относится к распространённым пищевым аллергенам";
@@ -559,7 +583,7 @@ function details(item) {
  const servingNote = item.ingredients ? "" : item.serving_form
    ? '<p class="muted">Подбирайте текстуру по навыкам ребёнка. Кормите сидя прямо и оставайтесь рядом всё время еды.</p>'
    : '<p class="muted">Подходящую форму подачи и необходимые навыки ещё сверяем.</p>';
- return `<section class="card food-details"><h2>${cap(item.name)}</h2>${item.ingredients?`<h3>Ингредиенты для приготовления</h3><ul>${item.ingredients.map(i=>`<li>${cap(idx.get(i.food_id)?.name)} — ${esc(i.amount??"-")} ${esc(i.unit||"")}</li>`).join("")}</ul><p class="muted">Количество для приготовления, не норма съедания.</p><h3>Как приготовить</h3><p>${esc(item.how||"Рецепт требует уточнения.")}</p>`:""}<h3>Безопасная подача</h3><p>${esc(form||"Форма подачи не уточнена. Не используйте карточку как инструкцию до проверки.")}</p>${pieces}${specificSafety(item)}${item.safety?`<p class="warning">${esc(item.safety)}</p>`:""}${servingNote}<p class="allergen-label">${esc(allergy)}</p>${item.ingredients?`<details><summary>Безопасность ингредиентов и хранение</summary>${foods.map(f=>`<p><strong>${cap(f.name)}</strong>: ${esc(f.condition||"")} ${esc(f.safety||"")}</p>`).join("")}<p>${esc(item.storage||"Хранение не уточнено")}. ${esc(item.reheat||"Повторный разогрев не уточнён")}.</p></details>`:""}</section>`;
+ return `<section class="card food-details">${foodIllustration(item, "story-food-detail")}<h2${hasPageTitle ? ' class="classic-only"' : ""}>${cap(item.name)}</h2>${item.ingredients?`<h3>Ингредиенты для приготовления</h3><ul>${item.ingredients.map(i=>`<li>${cap(idx.get(i.food_id)?.name)} — ${esc(i.amount??"-")} ${esc(i.unit||"")}</li>`).join("")}</ul><p class="muted">Количество для приготовления, не норма съедания.</p><h3>Как приготовить</h3><p>${esc(item.how||"Рецепт требует уточнения.")}</p>`:""}<h3>Безопасная подача</h3><p>${esc(form||"Форма подачи не уточнена. Не используйте карточку как инструкцию до проверки.")}</p>${pieces}${specificSafety(item)}${item.safety?`<p class="warning">${esc(item.safety)}</p>`:""}${servingNote}<p class="allergen-label">${esc(allergy)}</p>${item.ingredients?`<details><summary>Безопасность ингредиентов и хранение</summary>${foods.map(f=>`<p><strong>${cap(f.name)}</strong>: ${esc(f.condition||"")} ${esc(f.safety||"")}</p>`).join("")}<p>${esc(item.storage||"Хранение не уточнено")}. ${esc(item.reheat||"Повторный разогрев не уточнён")}.</p></details>`:""}</section>`;
 }
 function renderCard(id) {
   const item = idx.get(id);
@@ -569,7 +593,7 @@ function renderCard(id) {
   }
   app.innerHTML =
     title("Карточка", cap(item.name)) +
-    details(item) +
+    details(item, !item.components) +
     (active()
       ? `<div class="notice ${E.eligible(lib, s, item, day()) ? "" : "warning"}">${E.eligible(lib, s, item, day()) ? "Подходит по текущим техническим ограничениям. Медицинского одобрения нет." : "Не предлагается автоматически с текущим возрастом, навыками или ограничениями."}</div>${button("➕ Добавить в дневник", `add:${id}`, "primary")}${!item.ingredients ? button("✅ Уже пробовали", `known:${id}`) : ""}`
       : "") +
@@ -633,7 +657,7 @@ function todayMealCard(meal, date, isToday) {
       <strong>${cap(meal.name)}${meal.newIDs.length ? '&nbsp;<span class="meal-new" role="img" aria-label="Новый продукт">🆕</span>' : ""}</strong>
       ${allergen ? '<small class="meal-allergen">⚠️ Аллерген</small>' : ""}
     </span>
-    <span aria-hidden="true">›</span>
+    <span class="meal-card-end">${foodIllustration(idx.get(meal.key) || idx.get(meal.ingredients[0]), "story-meal-art")}<span aria-hidden="true">›</span></span>
   </button>`;
 }
 
@@ -746,8 +770,8 @@ function renderMeal(arg) {
   app.innerHTML =
     title(`${dateText(d)} · ${mealSlotLabel(meal.slot)}`, cap(meal.name)) +
     (meal.snapshot.components
-      ? meal.snapshot.components.map(details).join("")
-      : details(meal.snapshot)) +
+      ? meal.snapshot.components.map(component => details(component)).join("")
+      : details(meal.snapshot, true)) +
     (meal.newIDs.some(id=>E.allergenGroups(idx.get(id)).length)?`<p class="notice warning">${esc(POLICY.allergens.initial_notice)}</p>`:"") +
     (meal.status === "pending" && d <= day()
       ? button("✅ Поели", `ate:${d}|${id}`, "primary") +
@@ -770,7 +794,7 @@ function grouped(ids) {
   return [...groups]
     .map(
       ([c, items]) =>
-        `<details open><summary>${esc(c)} · ${items.length}</summary><ul>${items.map((i) => `<li data-food-id="${esc(i.id)}">${cap(i.name)} ${E.allergenGroups(i).length ? "⚠️ Аллерген" : ""} ${E.known(lib, s).has(i.id) ? "<small>уже введён</small>" : ""}</li>`).join("")}</ul></details>`,
+        `<details open class="plan-group"><summary>${storyIcon(categoryIllustrations.get(c) || "basket", "story-category-art")}${esc(c)} · ${items.length}</summary><ul>${items.map((i) => `<li data-food-id="${esc(i.id)}">${cap(i.name)} ${E.allergenGroups(i).length ? "⚠️ Аллерген" : ""} ${E.known(lib, s).has(i.id) ? "<small>уже введён</small>" : ""}</li>`).join("")}</ul></details>`,
     )
     .join("");
 }
@@ -898,7 +922,12 @@ function renderReactions() {
 }
 function renderSettings() {
   app.innerHTML =
+    storyIcon("sprig", "story-settings-art") +
     title("Всё под вашим контролем", "Настройки") +
+    `<section class="card appearance-card"><h2>Оформление</h2>${select(
+      "Тема оформления", "appearance", [["story", "Новая"], ["classic", "Классическая"]],
+      document.documentElement.dataset.appearance,
+    )}</section>` +
     `<details><summary>Дополнительные настройки: резервная копия</summary><div class="card"><h2>На вашем телефоне</h2><p>Данные находятся в этом браузере. Аккаунта и синхронизации нет. Сохраните резервную копию перед очисткой браузера или сменой телефона.</p>${button("Экспорт резервной копии", "export", "primary")}<label for="import">Восстановить из файла</label><input id="import" type="file" accept="application/json,.json"><p class="muted">Импорт заменит данные после проверки и подтверждения. Копия содержит личные сведения — не публикуйте её.</p></div></details>` +
     (active()
       ? `<form id="preferences" class="card"><h2>Профиль и безопасность</h2>${summary(s.profile)}${field("Имя ребёнка", "profile_name", s.profile.name, "text", 'required maxlength="100"')}${field("Дата рождения ребёнка", "profile_born", s.profile.born, "date", `required max="${day()}"`)}${field("Уже введённые продукты через запятую", "introduced_names", s.profile.introduced_names.join(","), "text", 'maxlength="5000"')}${select(
@@ -959,6 +988,15 @@ function renderSettings() {
         )}<button type="submit" class="primary">Сохранить настройки</button></form><div class="card"><h2>Управление данными</h2>${button("🔄 Начать заново / удалить данные", "reset", "danger")}<p class="muted">Удаляются анкета, согласие, план, дневник и черновики только в этой PWA. Telegram-база не затрагивается.</p></div>`
       : '<a class="button" href="#today">Начать анкету</a>') +
     `<div class="card"><h2>Установить на телефон</h2>${button("Установить приложение", "install")}<p>Android: меню браузера → «Установить приложение». iPhone: откройте в Safari → «Поделиться» → «На экран Домой».</p><p class="muted">Для первого открытия нужен интернет. После загрузки приложение работает офлайн. Для обновления откройте с интернетом и затем закройте все окна приложения.</p>${button("Защитить локальное хранилище от автоочистки", "storage")}</div><a class="button" href="#library">📚 Библиотека</a>${home()}`;
+  $("#appearance").onchange = ({ target }) => {
+    const appearance = target.value === "classic" ? "classic" : "story";
+    document.documentElement.dataset.appearance = appearance;
+    try {
+      localStorage.setItem("holy-mommy-appearance", appearance);
+    } catch {
+      announce("Это устройство не сохранило выбор оформления.");
+    }
+  };
   $("#import").onchange = (e) =>
     run(async () => {
       const file = e.target.files[0];

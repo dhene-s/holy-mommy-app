@@ -1,3 +1,11 @@
+// Appearance is device-local and independent of the feeding database.
+try {
+  document.documentElement.dataset.appearance =
+    localStorage.getItem("holy-mommy-appearance") === "classic" ? "classic" : "story";
+} catch {
+  document.documentElement.dataset.appearance = "story";
+}
+
 // Runs independently of app modules, including when a module fails to download.
 setTimeout(() => {
   const screen = document.getElementById('app');

@@ -1,5 +1,5 @@
-const CACHE = "holy-mommy-app-b3d9c8743d3611dd";
-const FILES = ["./","./DejaVuSans.ttf","./FONT-LICENSE.txt","./FONTKIT-LICENSE.txt","./PDF-LICENSE.txt","./app.js","./bootstrap.js","./engine.js","./fontkit.min.js","./icon-192.png","./icon-512.png","./icon.svg","./index.html","./library.json","./manifest.webmanifest","./names.js","./pdf-lib.min.js","./pdf.js","./policy.js","./rules.js","./store.js","./style.css"];
+const CACHE = "holy-mommy-app-250c88f99ebd08ae";
+const FILES = ["./","./CAVEAT-OFL.txt","./DejaVuSans.ttf","./FONT-LICENSE.txt","./FONTKIT-LICENSE.txt","./PDF-LICENSE.txt","./app.js","./bootstrap.js","./caveat-bold.woff2","./engine.js","./fontkit.min.js","./icon-192.png","./icon-512.png","./icon.svg","./index.html","./library.json","./manifest.webmanifest","./names.js","./pdf-lib.min.js","./pdf.js","./policy.js","./rules.js","./store.js","./story-castle.webp","./story-child.webp","./story-icons.svg","./story-mother.webp","./story-produce.webp","./story-theme.css","./style.css"];
 self.addEventListener("install", (event) =>
   event.waitUntil(
     caches
