@@ -3,13 +3,13 @@ export { recognizeName, isEmptyName };
 import { POLICY } from "./policy.js";
 import { RULES, TUNING } from "./rules.js";
 // Browser port of bot/prikorm/meal_service.py. No Telegram, network or storage calls.
-export const PLANNER_VERSION = "cycles-2026-11-30.1";
+export const PLANNER_VERSION = "methodology-v2.5.1";
 // Disposable projections never migrate plans or recursively build more projections.
 const projections = new WeakSet();
 const previews = new WeakMap();
 export const CONSENT_VERSION = "pwa-v2-2026-11-27.1";
 export const NOTICE =
-  "Тестовый материал. Не проверено педиатром. Не использовать как рекомендацию по кормлению";
+  "Методика прикорма разработана с учётом консультации педиатра. Приложение помогает планировать питание здорового ребёнка с учётом его возраста, навыков и индивидуальной переносимости продуктов. При заболеваниях, аллергии или особенностях развития необходимы индивидуальные рекомендации врача.";
 export const norm = normalizeName;
 export const split = splitTerms;
 export const today = (zone = "Europe/Moscow", now = new Date()) => {
@@ -170,6 +170,38 @@ function declaredKnown(lib, profile) {
   profiles.set(profile, { stamp, ids });
   return ids;
 }
+const mainAllergenLabels = new Map([
+  ["рыба", "Рыба"], ["ракообразные/моллюски", "Морепродукты"],
+  ["соя", "Соя"], ["пшеница/глютен", "Пшеница"], ["яйцо", "Яйца"],
+  ["молоко", "Белок коровьего молока"], ["орехи", "Орехи"], ["арахис", "Арахис"],
+].map(([key, label]) => [norm(key), label]));
+export const mainAllergenGroups = (food) => allergenGroups(food).map(group => mainAllergenLabels.get(norm(group))).filter(Boolean);
+export const introductionDays = (food) => mainAllergenGroups(food).length
+  ? POLICY.introduction.allergen_days
+  : POLICY.introduction.ordinary_days;
+
+function introductionProgress(dates, required, cutoff) {
+  let count = 0, legacyRun = 0, previous = null;
+  let completed = false;
+  for (const [date, tolerated] of [...dates].sort(([a], [b]) => a.localeCompare(b))) {
+    if (!tolerated) {
+      count = 0;
+      legacyRun = 0;
+      previous = null;
+      continue;
+    }
+    count++;
+    if (cutoff && date < cutoff) {
+      legacyRun = previous && addDays(previous, 1) === date ? legacyRun + 1 : 1;
+      completed ||= legacyRun >= POLICY.introduction.days;
+    } else {
+      completed ||= count >= required;
+    }
+    previous = date;
+  }
+  return { completed, count: completed ? required : Math.min(count, required - 1) };
+}
+
 export function introduction(lib, s, id, asOf = today(s.profile?.zone)) {
   const f = lib.foods.find((f) => f.id === id);
   if (!f) return { status: "unknown", count: 0 };
@@ -197,26 +229,14 @@ export function introduction(lib, s, id, asOf = today(s.profile?.zone)) {
         r.ingredients.includes(id),
     )
     .sort((a, b) => a.day.localeCompare(b.day));
-  let streak = 0,
-    max = 0,
-    last = null;
-  for (const d of [...new Set(rows.map((r) => r.day))]) {
-    if (rows.some((r) => r.day === d && !noReaction(r))) {
-      streak = 0;
-      last = d;
-      continue;
-    }
-    streak = last && addDays(last, 1) === d ? streak + 1 : 1;
-    max = Math.max(max, streak);
-    last = d;
-  }
-  if (declared || max >= POLICY.introduction.days)
-    return {
-      status: "introduced",
-      count: POLICY.introduction.days,
-      last,
-      declared,
-    };
+  const dates = new Map();
+  for (const row of rows)
+    dates.set(row.day, (dates.get(row.day) ?? true) && noReaction(row));
+  const required = introductionDays(f);
+  const progress = introductionProgress(dates, required, s.methodology_v25_from);
+  const last = rows.at(-1)?.day || null;
+  if (declared || progress.completed)
+    return { status: "introduced", count: required, total: required, last, declared };
   const refused = s.diary
     .filter(
       (r) =>
@@ -230,11 +250,7 @@ export function introduction(lib, s, id, asOf = today(s.profile?.zone)) {
       retry: addDays(refused.day, TUNING.refusal_retry_days),
       last,
     };
-  const count =
-    last && (last === asOf || addDays(last, 1) === asOf)
-      ? Math.min(streak, POLICY.introduction.days - 1)
-      : 0;
-  if (rows.length) return { status: "introducing", count, last };
+  if (rows.length) return { status: "introducing", count: progress.count, total: required, last };
   return {
     status: s.periods.some((p) => p.ids.includes(id))
       ? "planned"
@@ -257,16 +273,11 @@ export function known(lib, s, asOf = today(s.profile?.zone)) {
         const dates = evidence.get(id);
         dates.set(row.day, (dates.get(row.day) ?? true) && noReaction(row));
       }
+  const index = libraryIndex(lib);
   for (const [id, dates] of evidence) {
-    let previous = null,
-      run = 0;
-    for (const [date, ok] of [...dates].sort((a, b) =>
-      a[0].localeCompare(b[0]),
-    )) {
-      run = ok ? (previous && addDays(previous, 1) === date ? run + 1 : 1) : 0;
-      if (run >= POLICY.introduction.days) set.add(id);
-      previous = date;
-    }
+    const food = index.get(id);
+    if (food && introductionProgress(dates, introductionDays(food), s.methodology_v25_from).completed)
+      set.add(id);
   }
   const b = blocked(lib, s);
   for (const id of b) set.delete(id);
@@ -345,16 +356,18 @@ export function reason(lib, s, day) {
   if (age < 4)
     return "До 4 полных месяцев прикорм не планируется. Пока можно подготовиться.";
   if (age > 24) return "Эта библиотека рассчитана на возраст до 24 месяцев.";
+  if (p.risk === "yes")
+    return "В профиле указаны медицинские ограничения. Универсальный план новых продуктов не формируется; рекомендация о раннем старте их не отменяет.";
+  if (blocked(lib, s).has("__unresolved__"))
+    return "Уточните продукт: " + profileNameIssues(lib,p,s).filter(i=>i.blocking).map(i=>`«${i.term}»`).join(", ") + ". Его нельзя безопасно учесть автоматически.";
   if (!p.ready)
     return "Готовность пока не подтверждена. Обсудите начало с педиатром.";
   if (POLICY.readiness.early_requires_doctor && age < 6 && !p.early_doctor_confirmed)
     return "В 4–5 месяцев нужно подтвердить согласование раннего начала с педиатром.";
-  if (blocked(lib, s).has("__unresolved__"))
-    return "Уточните продукт: " + profileNameIssues(lib,p,s).filter(i=>i.blocking).map(i=>`«${i.term}»`).join(", ") + ". Его нельзя безопасно учесть автоматически.";
+
   if (p.risk === "unknown" || p.risk == null)
     return "В анкете не уточнены медицинские ограничения. Укажите ответ в настройках профиля.";
-  if (p.risk === "yes")
-    return "В профиле указаны медицинские ограничения. Универсальный план новых продуктов не формируется; рекомендация о раннем старте их не отменяет.";
+
   return "С учётом ограничений безопасных вариантов пока нет. Нужна консультация педиатра; ограничения не отключаются.";
 }
 export function foodOK(
@@ -391,6 +404,10 @@ export function foodOK(
     f.safety?.includes("в составе блюд возможно раньше");
   if ((f.min_age == null || age < f.min_age) && !early && !dairy) return false;
   if (!ingredient && f.category === "Жиры") return false;
+  if (!ingredient && age < 12 && n === "коровье молоко") return false;
+  if (age < 12 && /^(фруктовый сок|сок из )/.test(n)) return false;
+  if (age < 24 && (/^(грибы|шампиньоны|вешенки|лисички)$/.test(n) || f.high_risk_preserves)) return false;
+  if (f.unpasteurized || f.unsafe_preserves) return false;
   if (
     ["соль", "сахар", "соль добавленная", "сахар добавленный"].includes(n) ||
     (n === "мед" && (age < 12 || !ingredient))
@@ -445,7 +462,8 @@ export function recipeOK(lib, s, key, day, daily = false) {
     !r ||
     !["active_test", "approved_for_use"].includes(r.status) ||
     months(s.profile?.born, day) < r.min_age ||
-    (skills[s.profile?.food_skill] ?? 0) < (skills[r.texture] ?? 99) ||
+    (skills[s.profile?.skills_confirmed ? s.profile.food_skill : "puree"] ?? 0) < (skills[r.texture] ?? 99) ||
+    !r.how?.trim() || !r.form?.trim() ||
     !r.ingredients.length
   )
     return false;
@@ -494,24 +512,13 @@ export function feedingExperience(p, day) {
         : 0;
 }
 export function slots(p, day) {
-  const age = months(p.born, day),
-    band = POLICY.meals.bands.find((b) => age >= b.min && age <= b.max);
-  if (!band) return [];
-  const requested =
-    p.meal_count == null
-      ? band.target
-      : Math.max(1, Math.min(Number(p.meal_count) || 1, band.ceiling));
-  const experience = feedingExperience(p, day),
-    ramp = POLICY.meals.ramp_days;
-  const progressive =
-    experience < ramp[0]
-      ? 1
-      : experience < ramp[1]
-        ? 2
-        : experience < ramp[2]
-          ? 3
-          : requested;
-  return POLICY.meals.slots[Math.min(requested, progressive, band.ceiling)];
+  const age = months(p.born, day);
+  if (age < POLICY.readiness.minimum_months || age > POLICY.readiness.maximum_months) return [];
+  const experience = feedingExperience(p, day);
+  const ceiling = experience < 30 || age < 9 ? 1 :
+    age === 9 || experience < 45 || !p.skills_confirmed ? 2 : age <= 12 ? 3 : 4;
+  const count = Math.min(ceiling, p.meal_count || ceiling);
+  return ["Завтрак", "Обед", "Ужин", "Перекус"].slice(0, count);
 }
 export function priorityFoodIds(lib, s, day) {
   const age = months(s.profile.born, day),
@@ -540,10 +547,15 @@ export function rankFoods(lib, s, foods, day) {
   const priority = priorityFoodIds(lib, s, day),
     prior = s.periods.filter((p) => p.start < day).at(-1),
     carry = new Set(prior?.ids || []);
+  const lastCategory = s.diary.filter(row => row.day < day && row.status === "eaten")
+    .sort((a, b) => b.day.localeCompare(a.day))
+    .flatMap(row => (row.newIDs || []).map(id => lib.foods.find(food => food.id === id)?.category))
+    .find(Boolean);
   const fallback = (f) =>
     priority.includes(f.id)
       ? priority.indexOf(f.id)
-      : priority.length + stage(f) * 10 + (carry.has(f.id) ? -5 : 0);
+      : priority.length + stage(f) * 10 + (carry.has(f.id) ? -5 : 0) +
+        (f.category === lastCategory ? 12 : 0);
   return [...foods].sort((a, b) => fallback(a) - fallback(b));
 }
 export function verifiedAllergenProtocol(group) {
@@ -750,11 +762,11 @@ function projectPeriod(lib, s, period, from) {
   period.deferred_ids = candidates.filter((id) => !ids.includes(id));
   period.planning_version = PLANNER_VERSION;
   period.projected_from = start;
-  period.planning_mode = s.profile.introduction_mode || POLICY.introduction.default_mode;
+  delete period.planning_mode;
   period.initial_ids ||= [...ids];
 }
 function ensurePeriod(lib, s, period, from) {
-  if (projections.has(s) || (period.planning_version === PLANNER_VERSION && (period.planning_mode || "conservative") === (s.profile.introduction_mode || POLICY.introduction.default_mode))) return;
+  if (projections.has(s) || period.planning_version === PLANNER_VERSION) return;
   const before = structuredClone(period);
   period.legacy_plans ||= [];
   period.legacy_plans.push({ ids: before.ids, initial_ids: before.initial_ids,
@@ -773,13 +785,14 @@ function ensurePeriod(lib, s, period, from) {
     if (date >= from) s.menus[date] = menu.filter((m) => m.status !== "pending");
 }
 export function upgradePlanning(lib, s, from = today(s.profile?.zone)) {
+  if (s.diary.length && !Object.hasOwn(s, "methodology_v25_from"))
+    s.methodology_v25_from = from;
   for (const p of s.periods)
     if (p.anchor_pending || addDays(p.start, 30) > from) ensurePeriod(lib, s, p, from);
   return s;
 }
 export function refreshPeriods(lib, s, from = today(s.profile?.zone)) {
   for (const p of s.periods) {
-    if ((p.anchor_pending || addDays(p.start,30)>from) && !projections.has(s) && (p.planning_mode || "conservative") !== (s.profile.introduction_mode || POLICY.introduction.default_mode)) ensurePeriod(lib,s,p,from);
     if (addDays(p.start, 30) <= from && !p.anchor_pending) continue;
     const date = p.start > from ? p.start : from,
       end = addDays(p.start, 29),
@@ -855,7 +868,27 @@ export function currentPeriod(lib, s, day = today(s.profile?.zone)) {
   }
   return createPeriod(lib, s, day);
 }
+export const feedingPauseReasons = ["Вакцинация", "Ребёнок плохо себя чувствует", "Пауза в прикорме"];
+
+export function setFeedingPause(lib, s, date, reason, from = today(s.profile?.zone)) {
+  if (!s.profile?.consent || !validDate(date) || date < from ||
+      (reason && !feedingPauseReasons.includes(reason)))
+    throw Error("Выберите допустимую дату и причину паузы.");
+  s.feeding_pauses ||= {};
+  if (reason) s.feeding_pauses[date] = reason;
+  else {
+    delete s.feeding_pauses[date];
+    for (const period of s.periods) {
+      if (!period.anchor_pending && addDays(period.start, 30) <= from) continue;
+      const approved = new Set(period.initial_ids || []);
+      period.ids = [...new Set([...period.ids, ...(period.deferred_ids || []).filter(id => approved.has(id))])];
+    }
+  }
+  refreshPeriods(lib, s, from);
+}
+
 export function nextIntroduction(lib, s, p, day) {
+  if (s.feeding_pauses?.[day]) return [];
   const k = known(lib, s, day),
     pool = rankFoods(
       lib,
@@ -874,22 +907,15 @@ export function nextIntroduction(lib, s, p, day) {
         introduction(lib, s, b.id, day).count -
         introduction(lib, s, a.id, day).count,
     );
-  if (active.length) {
-    const first = active[0];
-    const result = [first];
-    if (
-      (s.profile.introduction_mode || POLICY.introduction.default_mode) ===
-        "overlap" &&
-      introduction(lib, s, first.id, day).count ===
-        POLICY.introduction.overlap_on_day - 1 &&
-      !allergenGroups(first).length
-    ) {
-      const second = pool.find((f) => !active.includes(f));
-      if (second && !allergenGroups(second).length) result.push(second);
-    }
-    return result;
-  }
+  if (active.length) return [active[0]];
   return pool.length ? [pool[0]] : [];
+}
+function introductionSteps(lib, s, day, ids, familiar) {
+  return ids.filter(id => !familiar.has(id)).map(id => {
+    const food = lib.foods.find(item => item.id === id);
+    const progress = introduction(lib, s, id, day);
+    return { id, day: progress.count + 1, total: introductionDays(food) };
+  });
 }
 function snapshotItem(lib, item, extra = []) {
   const ids = [...new Set([...ingredients(lib, item.id), ...extra])];
@@ -938,20 +964,15 @@ export function getMenu(lib, s, day = today(s.profile?.zone)) {
     ),
   ];
   let newFoods = nextIntroduction(lib, s, p, day);
-  if (exposures.length) {
-    const exposedAllergen = exposures.some(
-      (id) =>
-        allergenGroups(lib.foods.find((f) => f.id === id) || { id }).length,
-    );
-    newFoods = newFoods.filter(
-      (f) =>
-        exposures.includes(f.id) ||
-        (!exposedAllergen &&
-          s.profile.introduction_mode === "overlap" &&
-          !allergenGroups(f).length &&
-          exposures.length < POLICY.introduction.overlap_on_day - 1),
-    );
-  }
+  if (exposures.length) newFoods = newFoods.filter(food => exposures.includes(food.id));
+  const recentRefusals = s.diary.filter(row => row.status === "refused" &&
+    row.day <= day && addDays(row.day, TUNING.refusal_retry_days) > day);
+  if (recentRefusals.some(row => row.ingredients.some(id => {
+    const food = lib.foods.find(item => item.id === id);
+    if (!food || !mainAllergenGroups(food).length) return false;
+    const progress = introduction(lib, s, id, day);
+    return progress.status === "deferred" && progress.last;
+  }))) newFoods = [];
   const newIds = newFoods.map((f) => f.id);
   const freshAllergen = newFoods.some((f) => allergenGroups(f).length);
   const newSlot =
@@ -1016,17 +1037,25 @@ export function getMenu(lib, s, day = today(s.profile?.zone)) {
       continue;
     }
     let item, ids, snapshot;
-    const preferences = POLICY.meals.category_preferences[slot] || [],
+    const recipeSlot = slot === "Перекус" ? "Полдник" : slot;
+    const preferences = POLICY.meals.category_preferences[recipeSlot] || [],
       coverage = usedCategories();
     const matching = recipePool.filter(
       (r) =>
-        r.meals.includes(slot.toLowerCase()) &&
+        r.meals.includes(recipeSlot.toLowerCase()) &&
         !used.has(r.id) &&
         ingredients(lib, r.id).every((id) => k.has(id) || slot === newSlot),
     );
     const recipeScore = (r) => {
       const cats = uniqueCategories(lib, ingredients(lib, r.id));
-      let score = 0;
+      const balancedGroups = [
+        ["Овощи", "Фрукты", "Ягоды"],
+        ["Мясо и птица", "Рыба и морепродукты", "Яйца", "Бобовые"],
+        ["Крупы"],
+      ];
+      let score = experience >= 30 && months(s.profile.born, day) >= 9
+        ? balancedGroups.filter(group => group.some(category => cats.has(category))).length * 2
+        : 0;
       for (let n = 0; n < preferences.length; n++)
         if (cats.has(preferences[n]))
           score += weights.slot_base - n * weights.slot_step;
@@ -1085,7 +1114,6 @@ export function getMenu(lib, s, day = today(s.profile?.zone)) {
     }
     if (slot === newSlot && newFoods.length) {
       if (
-        experience < POLICY.introduction.first_month_days ||
         freshAllergen ||
         !item ||
         !ingredients(lib, item.id).some((id) => newIds.includes(id))
@@ -1097,7 +1125,7 @@ export function getMenu(lib, s, day = today(s.profile?.zone)) {
           parts.unshift(carrier);
         }
         if (
-          experience >= POLICY.introduction.first_month_days &&
+          !freshAllergen && months(s.profile.born, day) >= POLICY.readiness.standard_months &&
           parts.length === 1
         ) {
           const carrier = knownFoods
@@ -1117,7 +1145,7 @@ export function getMenu(lib, s, day = today(s.profile?.zone)) {
     }
     if (!item) {
       const parts = [];
-      for (const group of POLICY.meals.simple_components[slot] || []) {
+      for (const group of POLICY.meals.simple_components[recipeSlot] || []) {
         const choices = knownFoods
           .filter(
             (f) =>
@@ -1203,15 +1231,17 @@ export function getMenu(lib, s, day = today(s.profile?.zone)) {
       newIDs: ids.filter((id) => !k.has(id)),
       status: "pending",
       policy_version: POLICY.version,
+      introduction_steps: introductionSteps(lib, s, day, ids, k),
     });
   }
   s.menus[day] = applyMealOverrides(lib,s,day,results);
   return s.menus[day];
 }
 export function emergency(text) {
-  return /задых|не дыш|не может дыш|затруднен.*дых|затруднён.*дых|отек.*(язык|горл)|отёк.*(язык|горл)|потер.*созна|обморок|синеет|удуш|анафилак|свист.*дых|осипл|резк.*слаб/i.test(
-    text,
-  );
+  const critical = /задых|не дыш|не может дыш|затруднен.*дых|затруднён.*дых|отек.*(язык|горл)|отёк.*(язык|горл)|потер.*созна|обморок|синеет|удуш|анафилак|свист.*дых|осипл|резк.*слаб|резк.*вял/i;
+  const repeatedVomitingWithDeterioration = /рвот/i.test(text) &&
+    /многократн|повторн|несколько раз/i.test(text) && /ухудш/i.test(text);
+  return critical.test(text) || repeatedVomitingWithDeterioration;
 }
 export function record(
   lib,
@@ -1271,6 +1301,8 @@ export function record(
     createdAt: new Date().toISOString(),
     photo,
   };
+  if (!s.diary.length && !Object.hasOwn(s, "methodology_v25_from"))
+    s.methodology_v25_from = null;
   s.diary.push(row);
   if (meal) {
     meal.status = skip ? "skipped" : refused ? "refused" : "done";
@@ -1376,6 +1408,13 @@ export function validateBackup(data, lib) {
     throw Error("Неверный формат резервной копии");
   const s = data.state,
     index = libraryIndex(lib);
+  if (s.methodology_v25_from != null && !validDate(s.methodology_v25_from))
+    throw Error("Некорректная дата перехода на обновлённую методику");
+  if (s.feeding_pauses != null &&
+      (typeof s.feeding_pauses !== "object" || Array.isArray(s.feeding_pauses) ||
+       Object.entries(s.feeding_pauses).some(([date, reason]) =>
+         !validDate(date) || !feedingPauseReasons.includes(reason))))
+    throw Error("Некорректная отметка в календаре");
   if (
     ![1, 2].includes(s.schema) ||
     !Array.isArray(s.diary) ||
@@ -1390,6 +1429,8 @@ export function validateBackup(data, lib) {
   if(s.meal_overrides!=null&&(typeof s.meal_overrides!=="object"||Array.isArray(s.meal_overrides)||Object.values(s.meal_overrides).some(o=>!o||!validDate(o.day)||!index.has(o.key)||!["same","new","familiar"].includes(o.mode))))throw Error("Некорректные замены меню");
   if (s.profile) {
     const p = s.profile;
+    if (p.texture_approach != null && !["puree", "pieces", "mixed"].includes(p.texture_approach))
+      throw Error("Некорректный подход к текстурам");
     for (const key of [
       "consent",
       "active",
@@ -1641,7 +1682,7 @@ export function previewMenu(lib, s, date, from = today(s.profile?.zone)) {
   if (date <= from) return getMenu(lib, s, date);
   const count = Math.floor((Date.parse(date) - Date.parse(from)) / 86400000) + 1;
   if (count > 60) return [];
-  const signature = JSON.stringify([from, s.profile, s.diary, s.decisions, s.periods, s.menus, s.meal_overrides]);
+  const signature = JSON.stringify([from, s.profile, s.diary, s.decisions, s.periods, s.menus, s.meal_overrides, s.feeding_pauses]);
   let cached = previews.get(s);
   if (!cached || cached.signature !== signature || cached.rows.length < count) {
     cached = { signature, rows: forecastMenus(lib, s, from, count <= 30 ? 30 : 60) };
@@ -1653,13 +1694,14 @@ export function previewMenu(lib, s, date, from = today(s.profile?.zone)) {
 function canOfferChange(lib,s,date,meal,item,mode,otherMeals=[]) {
  if(!item||item.id===meal.key&&mode==='same'||!eligible(lib,s,item,date,true))return false;
  const ids=ingredients(lib,item.id),k=known(lib,s,date),fresh=ids.filter(id=>!k.has(id));
+ if(fresh.length && !slots(s.profile,date).slice(0,2).includes(meal.slot))return false;
  if(mode==='same' && (fresh.some(id=>!meal.newIDs.includes(id))||meal.newIDs.some(id=>!ids.includes(id))))return false;
  if(mode==='familiar'&&fresh.length)return false;
  if(mode==='new'&&(!lib.foods.some(f=>f.id===item.id)||fresh.length!==1||meal.newIDs.includes(item.id)))return false;
  const prior=known(lib,s,addDays(date,-1)),exposed=[...new Set(s.diary.filter(r=>r.day===date&&r.status==='eaten').flatMap(r=>r.ingredients).filter(id=>!prior.has(id)))];
  if(fresh.some(id=>!exposed.includes(id))&&exposed.length)return false;
  const allNew=[...new Set([...fresh,...otherMeals.filter(m=>m.id!==meal.id&&m.status==='pending').flatMap(m=>m.newIDs)])];
- if(allNew.length>1 && (allNew.some(id=>allergenGroups(lib.foods.find(f=>f.id===id)).length)||s.profile.introduction_mode!=='overlap'))return false;
+ if (allNew.length > 1 || (allNew.length && s.feeding_pauses?.[date])) return false;
  return true;
 }
 export function mealChangeOptions(lib,s,date,mealID) {
@@ -1678,9 +1720,10 @@ function applyMealOverrides(lib,s,date,menu) {
   const fresh=ids.filter(id=>!k.has(id)),prior=known(lib,s,addDays(date,-1)),exposed=s.diary.filter(r=>r.day===date&&r.status==='eaten').flatMap(r=>r.ingredients).filter(id=>!prior.has(id));
   if(fresh.some(id=>!exposed.includes(id))&&exposed.length)return m;
   if(o.mode==='familiar'&&fresh.length)return m;
+  if(fresh.length && !slots(s.profile,date).slice(0,2).includes(m.slot))return m;
   const others=menu.filter(x=>x.id!==m.id&&x.status==='pending').flatMap(x=>x.newIDs),combined=[...new Set([...fresh,...others])];
-  if(combined.length>1&&(combined.some(id=>allergenGroups(lib.foods.find(f=>f.id===id)).length)||s.profile.introduction_mode!=='overlap'))return m;
-  return {...m,key:item.id,name:item.name,snapshot:snapshotItem(lib,item),ingredients:ids,newIDs:fresh,change_mode:o.mode};
+  if (combined.length > 1 || (combined.length && s.feeding_pauses?.[date])) return m;
+  return {...m,key:item.id,name:item.name,snapshot:snapshotItem(lib,item),ingredients:ids,newIDs:fresh,introduction_steps:introductionSteps(lib,s,date,ids,k),change_mode:o.mode};
  });
 }
 export function changeMeal(lib,s,date,mealID,mode,key,now=today(s.profile?.zone)) {
@@ -1707,5 +1750,5 @@ export function skipDay(lib,s,date,now=today(s.profile?.zone)) {
 }
 export function reactionGuidance(symptom,text="") {
  const urgent=emergency(symptom+" "+text)||["Отёк","Затруднённое дыхание"].includes(symptom);
- return {urgent,text:urgent ? "Немедленно вызовите скорую помощь по местному номеру (в России — 112). Не ждите сохранения записи. Прекратите кормление." : symptom && symptom!=="Нет реакции" ? "Прекратите предлагать подозреваемый продукт и свяжитесь с педиатром. Если появляются затруднённое дыхание, отёк языка или горла, резкая слабость — немедленно вызывайте скорую помощь (в России — 112)." : ""};
+ return {urgent,text:urgent ? "Немедленно вызовите скорую помощь по местному номеру (в России — 112 или 103). Не ждите сохранения записи. Прекратите кормление." : symptom && symptom!=="Нет реакции" ? "Прекратите предлагать подозреваемый продукт и свяжитесь с педиатром. Если появляются затруднённое дыхание, отёк языка или горла, резкая слабость — немедленно вызывайте скорую помощь (в России — 112 или 103)." : ""};
 }

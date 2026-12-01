@@ -1,6 +1,6 @@
 import { POLICY } from "./policy.js";
 import {
-  additionalAllergens, jarChecklist, piecesReadiness, preparedOption, safeTexture, servingChoices, textureSteps, wholeMealPortion,
+  additionalAllergens, jarChecklist, piecesReadiness, preparedOption, safeTexture, servingChoices, textureSteps,
 } from "./card-guide.js";
 import { showPDF, localPhoto } from "./pdf.js";
 import * as E from "./engine.js";
@@ -23,7 +23,7 @@ const cap = (v) =>
 const statusText = (v) =>
   ({
     introduced: "Введён",
-    introducing: `Знакомство: день ${v.count} из ${POLICY.introduction.days}`,
+    introducing: `Знакомство: день ${v.count} из ${v.total}`,
     planned: "Запланирован",
     review: "На проверке у врача",
     excluded: "Исключён",
@@ -308,7 +308,7 @@ function renderQuestion() {
     ],
   ];
   if (E.earlyStartRequired(a, day())) qs.push([
-    "early_info", "Раннее начало", `<p class="notice">${esc(POLICY.readiness.early_advice)}</p><p>Ознакомительный приём и индивидуальный темп. Подтверждение консультации не требуется.</p>`
+    "early_info", "Раннее начало", `<p class="notice">${esc(POLICY.readiness.early_advice)}</p><label><input type="checkbox" name="early_doctor_confirmed" ${a.early_doctor_confirmed ? "checked" : ""}>Ранний старт согласован с педиатром</label>`
   ]);
   qs.push([
     "started",
@@ -400,7 +400,8 @@ function renderQuestion() {
         ],
         a.food_skill,
       ) +
-        `<label><input name="skills_confirmed" type="checkbox" ${a.skills_confirmed ? "checked" : ""}>Подтверждаю безопасное вертикальное положение и освоение выбранной текстуры</label>`,
+        `<label><input name="skills_confirmed" type="checkbox" ${a.skills_confirmed ? "checked" : ""}>Подтверждаю устойчивое вертикальное положение, контроль головы и корпуса и освоение выбранной текстуры</label><p>Для кусочков также нужны навыки захвата и обработки пищи. Наличие зубов не обязательно.</p>` +
+        select("Предпочтительный подход", "texture_approach", textureApproaches, a.texture_approach || "mixed"),
     ],
     [
       "notifications",
@@ -444,6 +445,7 @@ function renderQuestion() {
       a.ready = f.get("ready") === "yes";
       a.readiness_answer = a.ready ? "yes" : "no";
     }
+    if (key === "early_info") a.early_doctor_confirmed = f.has("early_doctor_confirmed");
     if (key === "started") {
       a.started = f.get("started") === "yes";
       if (!a.started) {
@@ -463,6 +465,7 @@ function renderQuestion() {
     if (key === "excluded") a.excluded_names = E.split(f.get("excluded"));
     if (key === "skill") {
       a.food_skill = f.get("food_skill");
+      a.texture_approach = f.get("texture_approach") || "mixed";
       a.skills_confirmed = f.has("skills_confirmed");
     }
     if (key === "notifications")
@@ -499,7 +502,6 @@ function renderQuestion() {
           app_started_at: day(),
           feeding_started_on: a.feeding_start_date || null,
           start_date_known: Boolean(a.feeding_start_date),
-          introduction_mode: POLICY.introduction.default_mode,
         };
         for (const term of E.split(a.reaction_foods)) {
           const matches = E.resolve(lib, term);
@@ -523,6 +525,10 @@ function renderQuestion() {
     });
   };
 }
+
+const textureApproaches = [
+  ["puree", "Пюре"], ["pieces", "Кусочки"], ["mixed", "Смешанный подход"],
+];
 
 function summary(a) {
   return `<div class="card child-profile"><img class="story-only story-child-art" src="./story-child.webp" alt="" width="96" height="96"><h2>${esc(a.name)}</h2><p>Дата рождения: ${dateText(a.born)}<br>Готовность: ${a.ready ? "Да" : "Нет"}<br>Прикорм начат: ${a.started ? "Да" : "Нет"}<br>Дата начала: ${dateText(a.feeding_started_on || a.feeding_start_date)}<br>Ввели: ${esc(a.introduced_names.join(", ") || "—")}<br>Ограничения: ${a.risk === "yes" ? "Да" : a.risk === "no" ? "Нет" : "Нужно уточнить"}<br>Исключения: ${esc(a.excluded_names.join(", ") || "—")}<br>Напоминания в приложении: ${a.notifications_requested ? esc(a.time) : "Нет"}</p></div>`;
@@ -594,18 +600,31 @@ function cardPortion(date, foods, meal = null) {
   }
   const age = E.months(s.profile.born, date);
   const known = E.known(lib, s, date);
-  const fresh = foods.filter((food) => !known.has(food.id));
-  const newlyAllergenic = fresh.filter((food) => cardAllergens(food).length);
-  const familiarize = fresh.filter((food) => !s.diary.some((row) =>
-    row.status === "eaten" && !row.consumption_unknown && row.day <= date &&
-    row.ingredients.includes(food.id),
-  ));
+  const futureSteps = date > day() && meal?.steps;
+  const fresh = foods.filter(food => futureSteps
+    ? futureSteps.some(step => step.id === food.id)
+    : !known.has(food.id));
+  const newlyAllergenic = fresh.filter(food => cardAllergens(food).length);
+  const familiarize = fresh.filter(food => futureSteps
+    ? futureSteps.some(step => step.id === food.id && step.day === 1)
+    : !s.diary.some(row => row.status === "eaten" && !row.consumption_unknown &&
+        row.day <= date && row.ingredients.includes(food.id)));
   if (newlyAllergenic.length) {
     const guide = E.portionGuidance(lib, s, date, {
       ingredients: foods.map((food) => food.id),
       newIDs: newlyAllergenic.map((food) => food.id),
     });
-    const advice = guide.allergen || POLICY.allergens.initial_notice;
+    const food = newlyAllergenic.length === 1 ? newlyAllergenic[0] : null;
+    const step = meal?.steps?.find(item => item.id === food?.id)?.day;
+    const escalation = food && E.mainAllergenGroups(food).length && step
+      ? step === 1 ? "День 1: предложите совсем немного в безопасной форме, указанной в карточке."
+        : `День ${step}: можно предложить чуть больше предыдущей пробы, если не было симптомов. При подозрении на реакцию прекратите давать продукт и свяжитесь с врачом.`
+      : "";
+    const visualExample = age >= POLICY.readiness.standard_months &&
+      food?.name === "куриное яйцо" && step === 1
+      ? " Для полностью приготовленного яйца, растёртого до гладкой мягкой консистенции, можно ориентироваться на объём примерно с ноготь мизинца. Это пример для этой текстуры."
+      : "";
+    const advice = [guide.allergen || POLICY.allergens.initial_notice, escalation + visualExample].filter(Boolean).join(" ");
     return advice + " Предлагайте один новый аллерген за раз, в очень малом количестве и в указанной безопасной форме." +
       ((s.profile.severe_eczema || s.profile.known_food_allergy)
       ? " Следуйте согласованному с врачом плану введения конкретного продукта."
@@ -615,7 +634,10 @@ function cardPortion(date, foods, meal = null) {
     !["укроп", "петрушка", "кефир", "коровье молоко"].includes(fresh[0].name);
   const firstTaste = singleNewFood && familiarize.length === 1;
   const repeatTaste = singleNewFood && !familiarize.length;
-  const firstAmount = "½–1 чайная ложка при первом знакомстве с обычным продуктом — тестовый ориентир.";
+  const piecesReady = age >= POLICY.readiness.standard_months && s.profile.skills_confirmed &&
+    ["soft_pieces", "family"].includes(s.profile.food_skill) && fresh.some(food => food.serving_pieces);
+  const firstAmount = `При первом знакомстве в форме пюре — ${POLICY.portions.first_puree}.` +
+    (piecesReady ? " Для мягких кусочков начните с одного кусочка безопасной формы, указанной в вариантах подачи." : "");
   const repeatAmount = "При повторном знакомстве предложите 1–2 чайные ложки, если предыдущая проба переносилась и ребёнок хочет ещё.";
   const stop = "Не заставляйте ребёнка доедать.";
   if (age < POLICY.readiness.standard_months) {
@@ -624,7 +646,11 @@ function cardPortion(date, foods, meal = null) {
       ? (firstTaste ? firstAmount : repeatAmount) + " Используйте этот объём, только если он соответствует рекомендациям педиатра. "
       : "") + earlyNote + " " + stop;
   }
-  const whole = wholeMealPortion(age, E.feedingExperience(s.profile, date));
+  const band = POLICY.portions.by_age.find(({ min, max }) => age >= min && age <= max);
+  const whole = E.feedingExperience(s.profile, date) < 28
+    ? `Ориентир для всего приёма в первые недели — ${POLICY.portions.initial}. Увеличивайте объём постепенно по аппетиту.`
+    : band ? `Гибкий ориентир для всего приёма — ${band.amount}.`
+      : "Размер порции выбирайте по аппетиту ребёнка и семейному режиму.";
   if (firstTaste || repeatTaste) {
     const taste = firstTaste ? firstAmount : repeatAmount;
     return taste + (foods.length > 1
@@ -657,6 +683,10 @@ function foodPreparation(item, date, allowed) {
     ? profile.food_skill : "puree";
   const family = skills === "family" && E.months(profile.born, date) >= 10 && E.known(lib, s, date).has(item.id);
   const choices = servingChoices(item, { prepared, early, skills, family });
+  if (profile?.texture_approach === "pieces") {
+    const piece = choices.findIndex(([heading]) => heading.includes("Мягкие кусочки"));
+    if (piece > 0) choices.unshift(...choices.splice(piece, 1));
+  }
   const note = early && allowed
     ? '<p class="muted">При раннем старте используйте только форму, которую одобрил педиатр. Возраст на упаковке должен подходить.</p>'
     : "";
@@ -739,7 +769,7 @@ function renderCard(id) {
     title("Карточка", cap(item.name)) +
     details(item, { titled: true }) +
     (active()
-      ? `<div class="notice ${E.eligible(lib, s, item, day()) ? "" : "warning"}">${E.eligible(lib, s, item, day()) ? "Подходит по текущим техническим ограничениям. Медицинского одобрения нет." : "Не предлагается автоматически с текущим возрастом, навыками или ограничениями."}</div>${button("➕ Добавить в дневник", `add:${id}`, "primary")}${!item.ingredients ? button("✅ Уже пробовали", `known:${id}`) : ""}`
+      ? `<div class="notice ${E.eligible(lib, s, item, day()) ? "" : "warning"}">${E.eligible(lib, s, item, day()) ? "Доступно с текущими возрастом, навыками и ограничениями." : "Не предлагается автоматически с текущим возрастом, навыками или ограничениями."}</div>${button("➕ Добавить в дневник", `add:${id}`, "primary")}${!item.ingredients ? button("✅ Уже пробовали", `known:${id}`) : ""}`
       : "") +
     '<a class="button" href="#library">← Библиотека</a>' +
     home();
@@ -777,7 +807,8 @@ function earlyStartNotice(date) {
 }
 const mealSlotIcons = new Map([
   ["Завтрак", "☀️"],
-  ["Обед", "🌤"],
+  ["Обед", "🍲"],
+  ["Перекус", "🍎"],
   ["Полдник", "🍎"],
   ["Ужин", "🌙"],
 ]);
@@ -886,6 +917,7 @@ async function renderToday(selected) {
     ${eveningReminder ? `<p class="today-reminder">${esc(eveningReminder.text)}. <a href="#diary">Открыть дневник</a></p>` : ""}
     ${nearing ? `<div class="notice">Пора согласовать следующий месяц. ${button("Посмотреть план", `nextperiod:${E.addDays(period.start, 30)}`)}</div>` : ""}
     <div class="today-date">
+      ${isPast || age < POLICY.readiness.minimum_months ? "" : `<details class="notice"><summary>${esc(s.feeding_pauses?.[date] || "Отметить вакцинацию, болезнь или паузу")}</summary><form id="feeding-pause">${select("На выбранную дату", "reason", [["", "Без паузы"], ...E.feedingPauseReasons.map(reason => [reason, reason])], s.feeding_pauses?.[date] || "")}<button type="submit">Сохранить отметку</button></form></details>`}
       <div class="today-date-controls" role="group" aria-label="Выбор дня">
         <button data-action="day:${E.addDays(date, -1)}" aria-label="Предыдущий день">←</button>
         <time datetime="${date}" aria-live="polite">${dateText(date)}</time>
@@ -894,6 +926,15 @@ async function renderToday(selected) {
       ${isToday ? "" : button("Вернуться к сегодня", "day:today")}
     </div>
   </div>`;
+  const pause = $("#feeding-pause");
+  if (pause) pause.onsubmit = event => {
+    event.preventDefault();
+    run(async () => {
+      E.setFeedingPause(lib, s, date, new FormData(pause).get("reason"), today);
+      await persist();
+      await renderToday(date);
+    });
+  };
 }
 
 function renderSkipChoice(arg){
@@ -916,10 +957,24 @@ function renderMeal(arg) {
   }
   const components = meal.snapshot.components || [];
   const hasMultiple = components.length > 1;
-  const mealContext = { count: menu.length, mixed: Boolean(hasMultiple || meal.snapshot.ingredients) };
+  const mealContext = { count: menu.length, mixed: Boolean(hasMultiple || meal.snapshot.ingredients), steps: meal.introduction_steps };
   const foodItems = meal.ingredients.map((id) => idx.get(id)).filter(Boolean);
+  const allergens = [...new Set(foodItems.flatMap(E.mainAllergenGroups))];
+  const steps = (meal.introduction_steps || []).map(step => {
+    const name = meal.ingredients.length > 1 ? `${cap(idx.get(step.id)?.name)} · ` : "";
+    return `<p><strong>${esc(name)}Новое знакомство · День ${step.day} из ${step.total}</strong></p>`;
+  }).join("");
+  const timing = steps ? "В первой половине дня, при хорошем самочувствии." : {
+    "Завтрак": "Утром.",
+    "Обед": "Днём.",
+    "Ужин": "Вечером.",
+    "Перекус": "Между основными приёмами, по аппетиту.",
+    "Полдник": "Во второй половине дня.",
+  }[meal.slot];
+  const status = steps || (meal.newIDs.length && meal.status !== "pending" ? "<p>Знакомство отмечено в дневнике</p>" : "<p>Знакомые продукты</p>");
+  const mealStatus = `<div class="card">${status}${allergens.length ? `<p>Основные аллергены: ${esc(allergens.join(", "))}</p>` : ""}${timing ? `<p>Когда предложить: ${timing}</p>` : ""}</div>`;
   app.innerHTML =
-    title(`${dateText(d)} · ${mealSlotLabel(meal.slot)}`, cap(meal.name)) +
+    title(`${dateText(d)} · ${mealSlotLabel(meal.slot)}`, cap(meal.name)) + mealStatus +
     (hasMultiple
       ? `<div class="card food-details">${cardSection("Сколько предложить", `<p>${esc(cardPortion(d, foodItems, mealContext))}</p>`)}</div>` +
         components.map(component => details(component, { date: d, showPortion: false })).join("")
@@ -960,7 +1015,7 @@ async function renderPlan(selected) {
   app.innerHTML =
     title("План на 30 дней", "Ваш ближайший месяц") + nameIssueNotice() +
     (p && (ids.length || hasFamiliarMenu(date))
-      ? `${earlyStartNotice(date)}<p>${p.anchor_pending ? "Первый месяц: календарь начнётся после первого кормления" : dateText(p.start) + " — " + dateText(E.addDays(p.start, 29))}</p><p>Список рассчитан по прогнозу фактических трёхдневных циклов на 30 дней. Пропуски и реакции изменят прогноз. Согласуйте только новые продукты. Очередь — приоритет, а не обязательное число продуктов в неделю. Блюда подбираются автоматически; незавершённые знакомства переносятся.</p>${!p.accepted && p.legacy_plans?.length ? "<p class=\"notice\">Старый список пересчитан по вместимости календаря. Дневник и завершённые кормления сохранены; согласуйте исправленный план.</p>" : ""}${ids.length ? grouped(ids) : "<p>Новых продуктов нет. Продолжим меню из знакомых продуктов.</p>"}<div class="row">${button(p.accepted ? "✓ План принят" : "Согласовать план", `accept:${p.start}`, "primary")}${button(s.draft?.type === "replace" ? "Продолжить замены" : "Заменить продукты", `edit:${p.start}`)}</div><a class="button" href="#shopping/${p.start}">🛒 Список покупок</a>`
+      ? `${earlyStartNotice(date)}<p>${p.anchor_pending ? "Первый месяц: календарь начнётся после первого кормления" : dateText(p.start) + " — " + dateText(E.addDays(p.start, 29))}</p><p>Список рассчитан по прогнозу знакомств на 30 дней: два дня фактического употребления для обычного продукта и три для основного аллергена. Пропуски и реакции изменят прогноз. Согласуйте только новые продукты. Очередь — приоритет, а не обязательное число продуктов в неделю. Блюда подбираются автоматически; незавершённые знакомства переносятся.</p>${!p.accepted && p.legacy_plans?.length ? "<p class=\"notice\">Старый список пересчитан по вместимости календаря. Дневник и завершённые кормления сохранены; согласуйте исправленный план.</p>" : ""}${ids.length ? grouped(ids) : "<p>Новых продуктов нет. Продолжим меню из знакомых продуктов.</p>"}<div class="row">${button(p.accepted ? "✓ План принят" : "Согласовать план", `accept:${p.start}`, "primary")}${button(s.draft?.type === "replace" ? "Продолжить замены" : "Заменить продукты", `edit:${p.start}`)}</div><a class="button" href="#shopping/${p.start}">🛒 Список покупок</a>`
       : `<p>${esc(E.reason(lib, s, date))}</p>${earlyStartNotice(date)}<a class="button" href="#settings">Проверить профиль</a><a class="button" href="#preparation">Подготовка</a>`);
 }
 
@@ -968,7 +1023,7 @@ function renderEntry() {
  const d=s.draft?.type==="entry"?s.draft:null;if(!d){go("diary");return;}
  d.originDay ||= d.day;d.ids ||= [...(d.ingredients||[])];d.consumed_ids ||= [...(d.ids||[])];
  if(!d.v23_entry_normalized){d.symptoms=[d.symptoms,d.extra_comment].filter(Boolean).filter((v,i,a)=>a.indexOf(v)===i).join("\n");d.v23_entry_normalized=true;}
- const reactions=["Нет реакции","Покраснение кожи","Сыпь","Крапивница","Отёк","Рвота","Изменение стула","Затруднённое дыхание","Другая реакция"];
+ const reactions=["Нет реакции","Покраснение кожи","Сыпь","Крапивница","Зуд","Отёк","Рвота","Изменение стула","Затруднённое дыхание","Другая реакция"];
  if(d.reaction==="Другое")d.reaction="Другая реакция";
  if(!d.reaction||d.reaction==="-")d.reaction="Нет реакции";
  if(!reactions.includes(d.reaction)){d.symptoms ||= d.reaction;d.reaction="Другая реакция";}
@@ -1056,7 +1111,12 @@ function renderPreparation() {
   };
   app.innerHTML =
     title("Перед первым шагом", "Подготовка к прикорму") +
-    note() +
+    `<div class="card"><h2>Пищевой интерес</h2><ul><li>Пусть ребёнок наблюдает за семейными приёмами пищи.</li><li>Знакомьте его с запахами во время приготовления.</li><li>Показывайте, как моете, очищаете и готовите продукты.</li><li>Для сенсорного знакомства используйте безопасные предметы без кормления и риска проглатывания пищи.</li></ul></div>` +
+    `<details class="card"><summary>Возрастные ограничения</summary>
+      <ul><li>До года исключите мёд, коровье молоко как напиток, фруктовый сок и добавленную соль.</li>
+      <li>До двух лет исключите добавленный сахар, грибы и консервы с повышенным риском ботулизма. Это ограничение для консервов не касается подходящего промышленного детского питания.</li>
+      <li>После года добавляйте соль и мягкие неострые специи умеренно.</li>
+      <li>Избегайте непастеризованных молочных продуктов. Яйца, мясо, рыбу и морепродукты готовьте до полной готовности. Небезопасные консервы не подходят в любом возрасте.</li></ul></details>` +
     lib.materials
       .filter((m) => labels[m.id])
       .map(
@@ -1069,12 +1129,13 @@ function renderPreparation() {
 function renderReactions() {
   app.innerHTML =
     title("Рядом, когда тревожно", "Памятка по реакциям") +
-    `<div class="emergency"><strong>При нарушении дыхания, отёке языка/горла, потере сознания или удушье — немедленно вызовите скорую помощь по местному номеру (в России — 112).</strong><p>Не ждите заполнения дневника. Приложение не диагностирует и не назначает лечение.</p></div>${note()}${lib.reactions.map((r) => `<details class="card"><summary>${esc(r.symptoms)}</summary><p><strong>${esc(r.urgency)}</strong></p><p>${esc(r.text)}</p></details>`).join("")}${home()}`;
+    `<div class="emergency"><strong>При нарушении дыхания, отёке языка/горла, потере сознания или удушье — немедленно вызовите скорую помощь по местному номеру (в России — 112 или 103).</strong><p>Не ждите заполнения дневника. Приложение не диагностирует и не назначает лечение.</p></div>${note()}${lib.reactions.map((r) => `<details class="card"><summary>${esc(r.symptoms)}</summary><p><strong>${esc(r.urgency)}</strong></p><p>${esc(r.text)}</p></details>`).join("")}${home()}`;
 }
 function renderSettings() {
   app.innerHTML =
     storyIcon("sprig", "story-settings-art") +
     title("Всё под вашим контролем", "Настройки") +
+    `<details class="card"><summary>О приложении</summary><p>${esc(E.NOTICE)}</p></details>` +
     `<section class="card appearance-card"><h2>Оформление</h2>${select(
       "Тема оформления", "appearance", [["story", "Новая"], ["classic", "Классическая"]],
       document.documentElement.dataset.appearance,
@@ -1117,7 +1178,7 @@ function renderSettings() {
             ["2", "2"],
             ["3", "3"],
             ["4", "4"],
-            ["5", "5"],
+            ...(s.profile.meal_count === 5 ? [["5", "Ранее выбрано 5, сейчас доступно до 4"]] : []),
           ],
           s.profile.meal_count || "",
         )}${field("Исключения через запятую", "excluded", s.profile.excluded_names.join(","), "text", 'maxlength="5000"')}${field("Недоступные продукты через запятую", "unavailable", (s.profile.unavailable_foods || []).join(","), "text", 'maxlength="5000"')}${field("Часовой пояс (например Europe/Moscow)", "zone", s.profile.zone, "text", "required")}${select(
@@ -1128,15 +1189,7 @@ function renderSettings() {
             ["yes", "Включены"],
           ],
           s.profile.notifications_requested ? "yes" : "no",
-        )}${field("Утреннее напоминание внутри приложения", "time", s.profile.time || "09:00", "time")}${field("Вечернее напоминание внутри приложения", "evening_time", s.profile.evening_time || "19:00", "time")}<p class="notice">При закрытом приложении уведомления не отправляются. Здесь нет фоновой рассылки. Вечерняя проверка неотмеченных приёмов видна при открытии «Сегодня».</p><details><summary>Ранний старт: информация</summary><p>${esc(POLICY.readiness.early_advice)}</p><p class="muted">Не стандартная схема. Возрастные условия, готовность, исключения и реакции сохраняются.</p></details><details><summary>Аллергены и согласование врача</summary><label><input name="severe_eczema" type="checkbox" ${s.profile.severe_eczema ? "checked" : ""}>Тяжёлая экзема</label><label><input name="known_food_allergy" type="checkbox" ${s.profile.known_food_allergy ? "checked" : ""}>Известная пищевая аллергия</label><label><input name="allergen_doctor_confirmed" type="checkbox" ${s.profile.allergen_doctor_confirmed ? "checked" : ""}>Введение указанных аллергенов согласовано с врачом</label>${field("Какие продукты с аллергенами согласованы (через запятую)", "doctor_allergens", (s.profile.doctor_allergen_foods || []).map((id) => idx.get(id)?.name).join(", "), "text", 'maxlength="5000"')}<p>Это не отменяет зарегистрированную реакцию или исключение: их возвращение подтверждается в разделе проверки врача.</p></details><label><input name="skills_confirmed" type="checkbox" ${s.profile.skills_confirmed ? "checked" : ""}>Подтверждаю навыки выбранной текстуры</label>${select(
-          "Режим знакомства",
-          "introduction_mode",
-          [
-            ["conservative", "Завершать одно знакомство"],
-            ["overlap", "Перекрывающиеся циклы: тест, требует проверки врача"],
-          ],
-          s.profile.introduction_mode || POLICY.introduction.default_mode,
-        )}<button type="submit" class="primary">Сохранить настройки</button></form><div class="card"><h2>Управление данными</h2>${button("🔄 Начать заново / удалить данные", "reset", "danger")}<p class="muted">Удаляются анкета, согласие, план, дневник и черновики только в этой PWA. Telegram-база не затрагивается.</p></div>`
+        )}${field("Утреннее напоминание внутри приложения", "time", s.profile.time || "09:00", "time")}${field("Вечернее напоминание внутри приложения", "evening_time", s.profile.evening_time || "19:00", "time")}<p class="notice">При закрытом приложении уведомления не отправляются. Здесь нет фоновой рассылки. Вечерняя проверка неотмеченных приёмов видна при открытии «Сегодня».</p><details><summary>Ранний старт</summary><p>${esc(POLICY.readiness.early_advice)}</p><label><input name="early_doctor_confirmed" type="checkbox" ${s.profile.early_doctor_confirmed ? "checked" : ""}>Ранний старт согласован с педиатром</label></details><details><summary>Аллергены и согласование врача</summary><label><input name="severe_eczema" type="checkbox" ${s.profile.severe_eczema ? "checked" : ""}>Тяжёлая экзема</label><label><input name="known_food_allergy" type="checkbox" ${s.profile.known_food_allergy ? "checked" : ""}>Известная пищевая аллергия</label><label><input name="allergen_doctor_confirmed" type="checkbox" ${s.profile.allergen_doctor_confirmed ? "checked" : ""}>Введение указанных аллергенов согласовано с врачом</label>${field("Какие продукты с аллергенами согласованы (через запятую)", "doctor_allergens", (s.profile.doctor_allergen_foods || []).map((id) => idx.get(id)?.name).join(", "), "text", 'maxlength="5000"')}<p>Это не отменяет зарегистрированную реакцию или исключение: их возвращение подтверждается в разделе проверки врача.</p></details><label><input name="skills_confirmed" type="checkbox" ${s.profile.skills_confirmed ? "checked" : ""}>Подтверждаю навыки выбранной текстуры</label>${select("Предпочтительный подход", "texture_approach", textureApproaches, s.profile.texture_approach || "mixed")}<button type="submit" class="primary">Сохранить настройки</button></form><div class="card"><h2>Управление данными</h2>${button("🔄 Начать заново / удалить данные", "reset", "danger")}<p class="muted">Удаляются анкета, согласие, план, дневник и черновики только в этой PWA. Telegram-база не затрагивается.</p></div>`
       : '<a class="button" href="#today">Начать анкету</a>') +
     `<div class="card"><h2>Установить на телефон</h2>${button("Установить приложение", "install")}<p>Android: меню браузера → «Установить приложение». iPhone: откройте в Safari → «Поделиться» → «На экран Домой».</p><p class="muted">Для первого открытия нужен интернет. После загрузки приложение работает офлайн. Для обновления откройте с интернетом и затем закройте все окна приложения.</p>${button("Защитить локальное хранилище от автоочистки", "storage")}</div><a class="button" href="#library">📚 Библиотека</a>${home()}`;
   $("#appearance").onchange = ({ target }) => {
@@ -1223,8 +1276,8 @@ function renderSettings() {
           risk: f.get("risk"),
           introduced_names: E.split(f.get("introduced_names")),
           food_skill: f.get("food_skill"),
+          texture_approach: f.get("texture_approach") || "mixed",
           skills_confirmed: f.has("skills_confirmed"),
-          introduction_mode: f.get("introduction_mode") || "conservative",
           ready: f.get("ready") === "yes",
           meal_count: f.get("meal_count") ? Number(f.get("meal_count")) : null,
           excluded_names: E.split(f.get("excluded")),
@@ -1233,7 +1286,7 @@ function renderSettings() {
           notifications_requested: f.get("notifications") === "yes",
           time: f.get("time"),
           evening_time: f.get("evening_time"),
-          early_doctor_confirmed: s.profile.early_doctor_confirmed,
+          early_doctor_confirmed: f.has("early_doctor_confirmed"),
           doctor_consultation_date: s.profile.doctor_consultation_date || null,
           doctor_plan_note: s.profile.doctor_plan_note || null,
           doctor_foods: s.profile.doctor_foods || [],
