@@ -1,4 +1,7 @@
 import { POLICY } from "./policy.js";
+import {
+  additionalAllergens, jarChecklist, piecesReadiness, preparedOption, safeTexture, textureSteps,
+} from "./card-guide.js";
 import { showPDF, localPhoto } from "./pdf.js";
 import * as E from "./engine.js";
 import { openStore, load, save, clear } from "./store.js";
@@ -569,21 +572,151 @@ function specificSafety(item) {
     .map((t) => `<p class="notice warning">${esc(t)}</p>`)
     .join("");
 }
-function details(item, hasPageTitle = false) {
- if(item.components)return item.components.map(component => details(component)).join("");
- const foods=item.ingredients?item.ingredients.map(i=>idx.get(i.food_id)).filter(Boolean):[item];
- const allergens=[...new Set(foods.flatMap(f=>E.allergenGroups(f)))];
- const allergy=allergens.length?"⚠️ Аллерген: "+allergens.join(", "):foods.some(f=>f.allergen==null)?"Аллергенность не уточнена":"Не относится к распространённым пищевым аллергенам";
- const form = item.ingredients ? item.form : item.serving_form;
- const canShowPieces = !active() ||
-   (s.profile.skills_confirmed && ["soft_pieces", "family"].includes(s.profile.food_skill));
- const pieces = item.serving_pieces && canShowPieces
-   ? `<h4>Если ребёнок справляется с мягкими кусочками</h4><p>${esc(item.serving_pieces)}</p>`
-   : "";
- const servingNote = item.ingredients ? "" : item.serving_form
-   ? '<p class="muted">Подбирайте текстуру по навыкам ребёнка. Кормите сидя прямо и оставайтесь рядом всё время еды.</p>'
-   : '<p class="muted">Подходящую форму подачи и необходимые навыки ещё сверяем.</p>';
- return `<section class="card food-details">${foodIllustration(item, "story-food-detail")}<h2${hasPageTitle ? ' class="classic-only"' : ""}>${cap(item.name)}</h2>${item.ingredients?`<h3>Ингредиенты для приготовления</h3><ul>${item.ingredients.map(i=>`<li>${cap(idx.get(i.food_id)?.name)} — ${esc(i.amount??"-")} ${esc(i.unit||"")}</li>`).join("")}</ul><p class="muted">Количество для приготовления, не норма съедания.</p><h3>Как приготовить</h3><p>${esc(item.how||"Рецепт требует уточнения.")}</p>`:""}<h3>Безопасная подача</h3><p>${esc(form||"Форма подачи не уточнена. Не используйте карточку как инструкцию до проверки.")}</p>${pieces}${specificSafety(item)}${item.safety?`<p class="warning">${esc(item.safety)}</p>`:""}${servingNote}<p class="allergen-label">${esc(allergy)}</p>${item.ingredients?`<details><summary>Безопасность ингредиентов и хранение</summary>${foods.map(f=>`<p><strong>${cap(f.name)}</strong>: ${esc(f.condition||"")} ${esc(f.safety||"")}</p>`).join("")}<p>${esc(item.storage||"Хранение не уточнено")}. ${esc(item.reheat||"Повторный разогрев не уточнён")}.</p></details>`:""}</section>`;
+function cardSection(heading, body, className = "") {
+  return `<section class="card-topic ${className}"><h3>${heading}</h3>${body}</section>`;
+}
+
+function cardAllergens(food) {
+  return [...E.allergenGroups(food), additionalAllergens.get(food.id)].filter(Boolean);
+}
+
+function cardPortion(date, foods, meal = null) {
+  if (!active()) {
+    return "Количество зависит от возраста, этапа прикорма и аппетита. Начните с небольшого количества при подходящих условиях.";
+  }
+  if (!E.ready(s.profile, date) || !foods.length || foods.some((food) =>
+    !E.foodOK(lib, s, food.id, date, Boolean(meal?.mixed)),
+  )) {
+    return "Для этой даты и текущих условий профиля ориентир не предлагается." +
+      (foods.some((food) => cardAllergens(food).length) && (s.profile.severe_eczema || s.profile.known_food_allergy)
+        ? " Порядок введения конкретного аллергена обсудите с педиатром."
+        : "");
+  }
+  const age = E.months(s.profile.born, date);
+  const known = E.known(lib, s, date);
+  const fresh = foods.filter((food) => !known.has(food.id));
+  const newlyAllergenic = fresh.filter((food) => cardAllergens(food).length);
+  const familiarize = fresh.filter((food) => !s.diary.some((row) =>
+    row.status === "eaten" && !row.consumption_unknown && row.day <= date &&
+    row.ingredients.includes(food.id),
+  ));
+  if (newlyAllergenic.length) {
+    const guide = E.portionGuidance(lib, s, date, {
+      ingredients: foods.map((food) => food.id),
+      newIDs: newlyAllergenic.map((food) => food.id),
+    });
+    const advice = guide.allergen || POLICY.allergens.initial_notice;
+    return advice + " При знакомстве предлагайте один новый аллерген за раз." +
+      ((s.profile.severe_eczema || s.profile.known_food_allergy)
+      ? " Следуйте согласованному с врачом плану введения конкретного продукта."
+      : "");
+  }
+  if (age < POLICY.readiness.standard_months) {
+    return "На раннем старте ориентируйтесь на небольшой ознакомительный объём и индивидуальные рекомендации педиатра.";
+  }
+  const ordinaryFirst = familiarize.length === 1 && fresh.length === 1;
+  const start = ordinaryFirst
+    ? "При первом знакомстве с обычным продуктом ½–1 чайная ложка — тестовый ориентир. "
+    : "";
+  const count = meal?.count || E.slots(s.profile, date).length;
+  const schedule = meal && count
+    ? `В меню на эту дату приёмов: ${count}. Ориентируйтесь на объём всего блюда и аппетит, добавляйте понемногу по сигналам ребёнка. `
+    : "";
+  const experience = E.feedingExperience(s.profile, date);
+  const stage = experience < POLICY.meals.ramp_days[0]
+    ? "В первые дни предложите немного. "
+    : age < 9
+      ? "Увеличивайте объём постепенно, если ребёнок проявляет интерес. "
+      : "Для знакомой еды предложите небольшую порцию и добавьте, если ребёнок хочет ещё. ";
+  return start + stage + schedule + "Остановитесь при признаках насыщения.";
+}
+
+function foodPreparation(item, date, allowed) {
+  const alternate = preparedOption(item.id);
+  const age = active() ? E.months(s.profile.born, date) : 6;
+  const glutenExcluded = item.id === "f_afc222f7ea983c27" && active() &&
+    [...(s.profile.excluded_names || []), ...(s.profile.unavailable_foods || [])]
+      .some((name) => E.norm(name).includes("глютен"));
+  const canOfferPrepared = alternate && age >= POLICY.readiness.standard_months && allowed && !glutenExcluded;
+  const form = item.serving_form
+    ? esc(item.serving_form)
+    : "Форма подачи пока не уточнена.";
+  return cardSection("Варианты приготовления", `
+    ${canOfferPrepared ? `<div class="card-choice"><h4>${alternate[0]}</h4><p>${alternate[1]}</p></div>` : ""}
+    <div class="card-choice"><h4>🍳 Приготовить самостоятельно</h4><p>${form}</p></div>`);
+}
+
+function foodReadiness(item, date, allowed) {
+  const age = active() ? E.months(s.profile.born, date) : null;
+  let transition;
+  if (age != null && age < POLICY.readiness.minimum_months) {
+    transition = "До 4 полных месяцев приложение предлагает только подготовку к прикорму.";
+  } else if (age != null && age < POLICY.readiness.standard_months) {
+    transition = textureSteps[0][1];
+  } else if (item.serving_pieces) {
+    transition = piecesReadiness;
+  } else {
+    transition = "Для этого продукта используйте текстуру, указанную выше. Осваивать более сложные текстуры можно на других подходящих продуктах.";
+  }
+  if (age >= 9 && !s.profile.skills_confirmed) {
+    transition += " Если к 9 месяцам сохраняются выраженные трудности с комочками, обсудите их с педиатром или специалистом по кормлению.";
+  }
+  const canShowPieces = active() && age >= POLICY.readiness.standard_months && allowed &&
+    s.profile.skills_confirmed && ["soft_pieces", "family"].includes(s.profile.food_skill);
+  return cardSection("Переход к кусочкам", `<p>${esc(transition)}</p>`) +
+    (item.serving_pieces && canShowPieces
+      ? cardSection("Как предложить кусочками", `<p>${esc(item.serving_pieces)}</p>`)
+      : "");
+}
+
+function recipePreparation(item, foods, date) {
+  const age = active() ? E.months(s.profile.born, date) : 0;
+  const needsPieces = ["soft_pieces", "family"].includes(item.texture);
+  const hasPieces = active() && age >= POLICY.readiness.standard_months &&
+    s.profile.skills_confirmed && ["soft_pieces", "family"].includes(s.profile.food_skill);
+  const textureAvailable = !needsPieces || hasPieces;
+  const preparationText = textureAvailable
+    ? esc(item.how || "Рецепт требует уточнения.")
+    : "Эту форму приготовления можно предложить после подтверждения навыков мягких кусочков.";
+  const texture = textureAvailable
+    ? esc(item.form || "Форма подачи пока не уточнена.")
+    : esc(piecesReadiness);
+  return cardSection("Варианты приготовления", `
+    <h4>Ингредиенты для приготовления</h4>
+    <ul>${item.ingredients.map((i) => `<li>${cap(idx.get(i.food_id)?.name)} — ${esc(i.amount ?? "-")} ${esc(i.unit || "")}</li>`).join("")}</ul>
+    <p class="muted">Количество для приготовления, не норма съедания.</p>
+    <h4>Как приготовить</h4><p>${preparationText}</p>`) +
+    cardSection("Безопасная текстура", `<p>${texture}</p>`) +
+    `<details class="card-topic"><summary>Безопасность ингредиентов и хранение</summary>
+      ${foods.map((food) => `<p><strong>${cap(food.name)}</strong> · ${esc(food.condition || "")} ${esc(food.safety || "")}</p>`).join("")}
+      <p>${esc(item.storage || "Хранение не уточнено")}. ${esc(item.reheat || "Повторный разогрев не уточнён")}.</p></details>`;
+}
+
+function details(item, { titled = false, date = day(), meal = null, showPortion = true } = {}) {
+  const food = item.ingredients ? item : idx.get(item.id) || item;
+  const foods = item.ingredients
+    ? item.ingredients.map((i) => idx.get(i.food_id)).filter(Boolean)
+    : food.id ? [food] : [];
+  const allergens = [...new Set(foods.flatMap(cardAllergens))];
+  const allergy = allergens.length ? "⚠️ Аллергены: " + allergens.join(", ")
+    : foods.some((food) => food.allergen == null) ? "Аллергенность не уточнена" : "";
+  const allowed = !active() || E.eligible(lib, s, food, date);
+  const warning = food.safety && /перекрыть дыхательные|аллерген|отравлен|глютен|молочный белок/.test(food.safety);
+  const specific = foods.length ? specificSafety(food) : "";
+  const content = item.ingredients ? recipePreparation(item, foods, date)
+    : foodPreparation(food, date, allowed) +
+      cardSection("Безопасная текстура",
+        `<p>${esc(food.serving_form ? safeTexture(food) : "Текстуру пока уточняем.")}</p><p class="muted">Кормите сидя прямо и оставайтесь рядом всё время еды.</p>`) +
+      foodReadiness(food, date, allowed);
+  return `<section class="card food-details">
+    ${foodIllustration(food, "story-food-detail")}
+    ${titled ? "" : `<h2>${cap(item.name)}</h2>`}
+    ${showPortion ? cardSection("Сколько предложить", `<p>${esc(cardPortion(date, foods, item.ingredients ? { mixed: true, ...meal } : meal))}</p>`) : ""}
+    ${content}
+    ${specific || food.safety || allergy ? cardSection(warning || specific || allergens.length ? "Важные предупреждения" : "Дополнительно", `
+      ${specific}${food.safety ? `<p class="${warning ? "warning" : "muted"}">${esc(food.safety)}</p>` : ""}
+      ${allergy ? `<p class="allergen-label">${esc(allergy)}</p>` : ""}`) : ""}
+  </section>`;
 }
 function renderCard(id) {
   const item = idx.get(id);
@@ -593,7 +726,7 @@ function renderCard(id) {
   }
   app.innerHTML =
     title("Карточка", cap(item.name)) +
-    details(item, !item.components) +
+    details(item, { titled: true }) +
     (active()
       ? `<div class="notice ${E.eligible(lib, s, item, day()) ? "" : "warning"}">${E.eligible(lib, s, item, day()) ? "Подходит по текущим техническим ограничениям. Медицинского одобрения нет." : "Не предлагается автоматически с текущим возрастом, навыками или ограничениями."}</div>${button("➕ Добавить в дневник", `add:${id}`, "primary")}${!item.ingredients ? button("✅ Уже пробовали", `known:${id}`) : ""}`
       : "") +
@@ -733,6 +866,10 @@ async function renderToday(selected) {
       ${suggestion ? `<p>${esc(suggestion.text)}. Пюре можно сохранять. Текстура не меняется автоматически.</p>
         <a href="#settings">Проверить освоенные навыки</a>` : ""}
       <p>${esc(water)} ${esc(POLICY.feeding_reminder)} Объём — по аппетиту.</p>
+      <h3>Как постепенно менять текстуру</h3>
+      <ul>${textureSteps.map(([stage, text]) => `<li><strong>${esc(stage)}</strong> · ${esc(text)}</li>`).join("")}</ul>
+      <h3>Готовое детское питание</h3>
+      <ul>${jarChecklist.map((text) => `<li>${esc(text)}</li>`).join("")}</ul>
     </details>
     ${eveningReminder ? `<p class="today-reminder">${esc(eveningReminder.text)}. <a href="#diary">Открыть дневник</a></p>` : ""}
     ${nearing ? `<div class="notice">Пора согласовать следующий месяц. ${button("Посмотреть план", `nextperiod:${E.addDays(period.start, 30)}`)}</div>` : ""}
@@ -747,18 +884,16 @@ async function renderToday(selected) {
   </div>`;
 }
 
-function portionBlock(date, meal) {
-  const guide = E.portionGuidance(lib, s, date, meal);
-  return `<div class="card lavender"><h3>Ориентир всего приёма пищи</h3><p>${esc(guide.meal)}</p>${guide.new_product ? `<p>Первое знакомство: ${esc(guide.new_product)}.</p>` : ""}${guide.allergen ? `<p class="notice warning">${esc(guide.allergen)}</p>` : ""}<p class="muted">${esc(guide.scope)} Закладка рецепта и фактически съеденное количество учитываются отдельно. Ориентиры требуют медицинской проверки.</p></div>`;
-}
 function renderSkipChoice(arg){
  const [date,id]=decodeURIComponent(arg||"").split("|");
  const menu=s.menus[date]||[];if(!menu.some(m=>m.id===id&&m.status==="pending")){go("today/"+date);return;}
  app.innerHTML=title("Меню дня","Что пропускаем?")+button("Только этот приём",`skip:${date}|${id}`)+button("Весь день",`skipWhole:${date}`)+`<a class="button" href="#meal/${encodeURIComponent(date+"|"+id)}">Назад</a>`;
 }
 function renderMeal(arg) {
-  const [d, id] = decodeURIComponent(arg || "").split("|"),
-    meal = (d > day() ? E.previewMenu(lib, s, d) : s.menus[d] || []).find((m) => m.id === id);
+  const [d, id] = decodeURIComponent(arg || "").split("|");
+  const isFuture = d > day();
+  const menu = isFuture ? E.previewMenu(lib, s, d) : s.menus[d] || [];
+  const meal = menu.find((item) => item.id === id);
   if (!meal) {
     go("today");
     return;
@@ -767,12 +902,15 @@ function renderMeal(arg) {
     s.ui.lastMeal = { day: d, id };
     persist().catch(errorMessage);
   }
+  const components = meal.snapshot.components;
+  const mealContext = { count: menu.length, mixed: Boolean(components || meal.snapshot.ingredients) };
+  const foodItems = meal.ingredients.map((id) => idx.get(id)).filter(Boolean);
   app.innerHTML =
     title(`${dateText(d)} · ${mealSlotLabel(meal.slot)}`, cap(meal.name)) +
-    (meal.snapshot.components
-      ? meal.snapshot.components.map(component => details(component)).join("")
-      : details(meal.snapshot, true)) +
-    (meal.newIDs.some(id=>E.allergenGroups(idx.get(id)).length)?`<p class="notice warning">${esc(POLICY.allergens.initial_notice)}</p>`:"") +
+    (components
+      ? `<div class="card food-details">${cardSection("Сколько предложить", `<p>${esc(cardPortion(d, foodItems, mealContext))}</p>`)}</div>` +
+        components.map(component => details(component, { date: d, showPortion: false })).join("")
+      : details(meal.snapshot, { titled: true, date: d, meal: mealContext })) +
     (meal.status === "pending" && d <= day()
       ? button("✅ Поели", `ate:${d}|${id}`, "primary") +
         button("Пропустили день", `skipChoice:${d}|${id}`) +

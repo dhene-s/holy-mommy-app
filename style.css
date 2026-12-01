@@ -511,3 +511,16 @@ nav {
 .food-details {font-size:.95rem}.food-details h3 {font-size:1rem;margin:12px 0 6px}.food-details p {margin:8px 0}.food-details .notice {padding:10px}
 .food-chips {display:flex;flex-wrap:wrap;gap:8px}.food-chip {display:inline-flex;align-items:center;gap:6px;padding:4px 8px;border-radius:18px;background:#eee5f6}.food-chip button {min-width:44px;min-height:44px;margin:0;padding:4px}
 #reaction-advice {background:#e9ddf4;color:#382647}#entry fieldset {margin:14px 0}#entry>button,#entry>.button {margin-top:16px}
+
+.food-details .card-topic {
+  margin: 0;
+  padding: 14px 0;
+  border-top: 1px solid var(--line);
+}
+.food-details .card-topic:first-of-type { border-top: 0; }
+.food-details .card-topic:last-child { padding-bottom: 0; }
+.food-details .card-topic h3 { margin: 0 0 6px; font-weight: 650; }
+.food-details .card-topic h4 { margin: 0 0 4px; font-weight: 650; }
+.food-details .card-topic p:last-child { margin-bottom: 0; }
+.food-details .card-choice + .card-choice { margin-top: 12px; }
+.today-guidance li + li { margin-top: 5px; }
