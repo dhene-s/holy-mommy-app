@@ -1,6 +1,6 @@
 import { POLICY } from "./policy.js";
 import {
-  additionalAllergens, jarChecklist, piecesReadiness, safeTexture, servingChoices, textureSteps,
+  additionalAllergens, jarChecklist, piecesReadiness, preparedOption, safeTexture, servingChoices, textureSteps, wholeMealPortion,
 } from "./card-guide.js";
 import { showPDF, localPhoto } from "./pdf.js";
 import * as E from "./engine.js";
@@ -606,55 +606,66 @@ function cardPortion(date, foods, meal = null) {
       newIDs: newlyAllergenic.map((food) => food.id),
     });
     const advice = guide.allergen || POLICY.allergens.initial_notice;
-    return advice + " При знакомстве предлагайте один новый аллерген за раз." +
+    return advice + " Предлагайте один новый аллерген за раз, в очень малом количестве и в указанной безопасной форме." +
       ((s.profile.severe_eczema || s.profile.known_food_allergy)
       ? " Следуйте согласованному с врачом плану введения конкретного продукта."
       : "");
   }
+  const singleNewFood = fresh.length === 1 && fresh[0].category !== "Жиры" &&
+    !["укроп", "петрушка", "кефир", "коровье молоко"].includes(fresh[0].name);
+  const firstTaste = singleNewFood && familiarize.length === 1;
+  const repeatTaste = singleNewFood && !familiarize.length;
+  const firstAmount = "½–1 чайная ложка при первом знакомстве с обычным продуктом — тестовый ориентир.";
+  const repeatAmount = "При повторном знакомстве предложите 1–2 чайные ложки, если предыдущая проба переносилась и ребёнок хочет ещё.";
+  const stop = "Не заставляйте ребёнка доедать.";
   if (age < POLICY.readiness.standard_months) {
-    return "На раннем старте ориентируйтесь на небольшой ознакомительный объём и индивидуальные рекомендации педиатра.";
+    const earlyNote = "При согласованном раннем старте учитывайте индивидуальные рекомендации педиатра, в том числе по объёму.";
+    return (firstTaste || repeatTaste
+      ? (firstTaste ? firstAmount : repeatAmount) + " Используйте этот объём, только если он соответствует рекомендациям педиатра. "
+      : "") + earlyNote + " " + stop;
   }
-  const ordinaryFirst = familiarize.length === 1 && fresh.length === 1;
-  const start = ordinaryFirst
-    ? "При первом знакомстве с обычным продуктом ½–1 чайная ложка — тестовый ориентир. "
-    : "";
-  const count = meal?.count || E.slots(s.profile, date).length;
-  const schedule = meal && count
-    ? `В меню на эту дату приёмов: ${count}. Ориентируйтесь на объём всего блюда и аппетит, добавляйте понемногу по сигналам ребёнка. `
-    : "";
-  const experience = E.feedingExperience(s.profile, date);
-  const stage = experience < POLICY.meals.ramp_days[0]
-    ? "В первые дни предложите немного. "
-    : age < 9
-      ? "Увеличивайте объём постепенно, если ребёнок проявляет интерес. "
-      : "Для знакомой еды предложите небольшую порцию и добавьте, если ребёнок хочет ещё. ";
-  return start + stage + schedule + "Остановитесь при признаках насыщения.";
+  const whole = wholeMealPortion(age, E.feedingExperience(s.profile, date));
+  if (firstTaste || repeatTaste) {
+    const taste = firstTaste ? firstAmount : repeatAmount;
+    return taste + (foods.length > 1
+      ? " Этот объём относится к продукту, с которым ребёнок знакомится. " + whole
+      : "") + " " + stop;
+  }
+  return whole + " Учитывайте аппетит. " + stop;
+}
+
+function preparedAvailable(item, date, allowed) {
+  const profile = active() ? s.profile : null;
+  const age = profile ? E.months(profile.born, date) : 6;
+  if (!allowed || age < POLICY.readiness.minimum_months) return false;
+  const glutenExcluded = item.id === "f_afc222f7ea983c27" && profile &&
+    [...(profile.excluded_names || []), ...(profile.unavailable_foods || [])]
+      .some((name) => E.norm(name).includes("глютен"));
+  return !glutenExcluded && Boolean(preparedOption(item.id, age < POLICY.readiness.standard_months));
+}
+
+function cardChoice([heading, ...paragraphs]) {
+  return `<div class="card-choice"><h4>${esc(heading)}</h4>${paragraphs.map(text => `<p>${esc(text)}</p>`).join("")}</div>`;
 }
 
 function foodPreparation(item, date, allowed) {
   const profile = active() ? s.profile : null;
-  const age = profile ? E.months(profile.born, date) : 6;
-  const standardStart = age >= POLICY.readiness.standard_months;
-  const approvedEarlyPuree = profile?.early_doctor_confirmed === true && !standardStart &&
-    age >= POLICY.readiness.minimum_months && profile.food_skill === "puree";
-  const glutenExcluded = item.id === "f_afc222f7ea983c27" && profile &&
-    [...(profile.excluded_names || []), ...(profile.unavailable_foods || [])]
-      .some((name) => E.norm(name).includes("глютен"));
-  const prepared = allowed && !glutenExcluded && (standardStart || approvedEarlyPuree);
+  const early = Boolean(profile && E.earlyStartRequired(profile, date));
+  const standardStart = !profile || E.months(profile.born, date) >= POLICY.readiness.standard_months;
+  const prepared = preparedAvailable(item, date, allowed);
   const skills = allowed && standardStart && profile?.skills_confirmed
     ? profile.food_skill : "puree";
-  const family = skills === "family" && age >= 10 && E.known(lib, s, date).has(item.id);
-  const choices = servingChoices(item, { prepared, early: approvedEarlyPuree, skills, family });
-  const note = approvedEarlyPuree && allowed
-    ? '<p class="muted">Для согласованного раннего старта используйте только форму, которую одобрил педиатр. Возраст на упаковке должен подходить.</p>'
+  const family = skills === "family" && E.months(profile.born, date) >= 10 && E.known(lib, s, date).has(item.id);
+  const choices = servingChoices(item, { prepared, early, skills, family });
+  const note = early && allowed
+    ? '<p class="muted">При раннем старте используйте только форму, которую одобрил педиатр. Возраст на упаковке должен подходить.</p>'
     : "";
   const readiness = profile && standardStart && allowed && item.serving_pieces &&
     !["soft_pieces", "family"].includes(skills)
     ? '<p class="muted">Для кусочков нужны подтверждённые навыки: устойчивое вертикальное положение с поддержкой, контроль головы и корпуса, умение поднести еду ко рту и справиться с текстурой.</p>'
     : "";
   return cardSection("Варианты подачи", `${note}
-    ${choices.map(([heading, instructions]) => `<div class="card-choice"><h4>${esc(heading)}</h4><p>${esc(instructions)}</p></div>`).join("") ||
-      "<p>Форма подачи пока не уточнена.</p>"}${readiness}`);
+    ${choices.map(cardChoice).join("") || "<p>Форма подачи пока не уточнена.</p>"}${readiness}`);
 }
 
 function recipePreparation(item, foods, date) {
@@ -669,11 +680,22 @@ function recipePreparation(item, foods, date) {
   const texture = textureAvailable
     ? esc(item.form || "Форма подачи пока не уточнена.")
     : esc(piecesReadiness);
+  const early = active() && E.earlyStartRequired(s.profile, date);
+  const readyIngredients = [...new Map(foods.map(food => [food.id, food])).values()]
+    .filter(food => preparedAvailable(food, date, !active() || E.foodOK(lib, s, food.id, date, true)))
+    .map(food => {
+      const [heading, ...paragraphs] = preparedOption(food.id, early);
+      return cardChoice([`${heading} · ${food.name}`, ...paragraphs]);
+    });
+  const ready = readyIngredients.length
+    ? cardSection("Готовые варианты для отдельных ингредиентов",
+      `<p class="muted">Эти варианты относятся к указанным ингредиентам. Сохраняйте состав и подходящую ребёнку текстуру блюда.</p>${readyIngredients.join("")}`)
+    : "";
   return cardSection("Варианты приготовления", `
     <h4>Ингредиенты для приготовления</h4>
     <ul>${item.ingredients.map((i) => `<li>${cap(idx.get(i.food_id)?.name)} — ${esc(i.amount ?? "-")} ${esc(i.unit || "")}</li>`).join("")}</ul>
     <p class="muted">Количество для приготовления, не норма съедания.</p>
-    <h4>Как приготовить</h4><p>${preparationText}</p>`) +
+    <h4>Как приготовить</h4><p>${preparationText}</p>`) + ready +
     cardSection("Безопасная текстура", `<p>${texture}</p>`) +
     `<details class="card-topic"><summary>Безопасность ингредиентов и хранение</summary>
       ${foods.map((food) => `<p><strong>${cap(food.name)}</strong> · ${esc(food.condition || "")} ${esc(food.safety || "")}</p>`).join("")}

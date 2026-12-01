@@ -29,15 +29,34 @@ export const preparedOptions = new Map([
   ["f_429a44871781df54", "yogurt"],
 ]);
 
+const jarInstructions = "Переложите порцию чистой ложкой в отдельную посуду. Остаток храните по инструкции производителя. Если кормили прямо из баночки, выбросьте остатки.";
+
 const preparedDescriptions = {
-  puree: ["🫙 Готовое пюре", "Подойдёт однокомпонентное детское пюре из этого продукта без добавленного сахара и соли. Сверьте возрастную маркировку, текстуру и весь состав. Если в составе есть другой пищевой ингредиент, он должен быть уже введён и подходить ребёнку."],
-  meat: ["🫙 Готовое мясное пюре", "Выбирайте детское пюре с одним видом мяса без добавленного сахара и соли. Если в составе есть мука, масло или другие пищевые ингредиенты, используйте его только когда они уже введены, подходят по возрасту и отсутствуют в списке исключений."],
+  puree: ["🫙 Баночное пюре", "Выберите однокомпонентное детское пюре без добавленного сахара и соли. Сверьте продукт, возрастную маркировку, текстуру и весь состав.", jarInstructions],
+  meat: ["🫙 Баночное мясное пюре", "Выбирайте детское пюре с одним видом мяса без добавленного сахара и соли. Мука, масло и другие пищевые ингредиенты должны быть уже введены, подходить по возрасту и отсутствовать в списке исключений.", jarInstructions],
   cereal: ["🥣 Детская каша", "Выбирайте безмолочную кашу из одного указанного злака без добавленного сахара и соли. Сверьте аллергены, возможные следы и состав. Приготовьте по инструкции до подходящей ребёнку консистенции."],
   yogurt: ["🫙 Готовый натуральный йогурт", "Выберите однородный пастеризованный натуральный йогурт без добавленного сахара и твёрдых добавок. Это молочный продукт, поэтому учитывайте переносимость молочного белка."],
 };
 
-export function preparedOption(id) {
-  return preparedDescriptions[preparedOptions.get(id)];
+const zucchiniJar = [
+  preparedDescriptions.puree[0],
+  "Выберите однокомпонентное детское пюре из кабачка без добавленного сахара и соли, подходящее по возрастной маркировке.",
+  jarInstructions,
+];
+
+export function preparedOption(id, early = false) {
+  const format = preparedOptions.get(id);
+  if (early && format !== "puree") return undefined;
+  return id === "f_cb7a6bcd4b9c8095" ? zucchiniJar : preparedDescriptions[format];
+}
+
+// Age guidance is for a whole feeding, never for individual ingredients or
+// first allergen exposure. Sources and the convention for a cup are in V243_PORTIONS.md.
+export function wholeMealPortion(age, experience) {
+  if (experience < 7) return "На этапе первых проб можно предложить 1–2 чайные ложки за весь приём и постепенно увеличивать объём.";
+  if (age < 9) return "Ориентир для всего приёма — 2–3 столовые ложки, с постепенным увеличением до ½ чашки (около 125 мл) по аппетиту.";
+  if (age < 12) return "Ориентир для всего приёма — около ½ чашки (125 мл).";
+  return "Ориентир для всего приёма — около ¾–1 чашки (185–250 мл).";
 }
 
 const textureById = new Map([
@@ -143,8 +162,7 @@ const otherHomeNames = new Map([
 ]);
 
 export function servingChoices(food, { prepared = false, early = false, skills = "puree", family = false } = {}) {
-  const alternate = prepared && (!early || preparedOptions.get(food.id) === "puree") &&
-    preparedOption(food.id);
+  const alternate = prepared && preparedOption(food.id, early);
   const variants = alternate ? [alternate] : [];
   const method = progressionByFood.get(food.name);
   const homeName = otherHomeNames.get(food.name) ||
