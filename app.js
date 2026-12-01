@@ -1,6 +1,6 @@
 import { POLICY } from "./policy.js";
 import {
-  additionalAllergens, jarChecklist, piecesReadiness, preparedOption, safeTexture, textureSteps,
+  additionalAllergens, jarChecklist, piecesReadiness, safeTexture, servingChoices, textureSteps,
 } from "./card-guide.js";
 import { showPDF, localPhoto } from "./pdf.js";
 import * as E from "./engine.js";
@@ -632,41 +632,29 @@ function cardPortion(date, foods, meal = null) {
 }
 
 function foodPreparation(item, date, allowed) {
-  const alternate = preparedOption(item.id);
-  const age = active() ? E.months(s.profile.born, date) : 6;
-  const glutenExcluded = item.id === "f_afc222f7ea983c27" && active() &&
-    [...(s.profile.excluded_names || []), ...(s.profile.unavailable_foods || [])]
+  const profile = active() ? s.profile : null;
+  const age = profile ? E.months(profile.born, date) : 6;
+  const standardStart = age >= POLICY.readiness.standard_months;
+  const approvedEarlyPuree = profile?.early_doctor_confirmed === true && !standardStart &&
+    age >= POLICY.readiness.minimum_months && profile.food_skill === "puree";
+  const glutenExcluded = item.id === "f_afc222f7ea983c27" && profile &&
+    [...(profile.excluded_names || []), ...(profile.unavailable_foods || [])]
       .some((name) => E.norm(name).includes("глютен"));
-  const canOfferPrepared = alternate && age >= POLICY.readiness.standard_months && allowed && !glutenExcluded;
-  const form = item.serving_form
-    ? esc(item.serving_form)
-    : "Форма подачи пока не уточнена.";
-  return cardSection("Варианты приготовления", `
-    ${canOfferPrepared ? `<div class="card-choice"><h4>${alternate[0]}</h4><p>${alternate[1]}</p></div>` : ""}
-    <div class="card-choice"><h4>🍳 Приготовить самостоятельно</h4><p>${form}</p></div>`);
-}
-
-function foodReadiness(item, date, allowed) {
-  const age = active() ? E.months(s.profile.born, date) : null;
-  let transition;
-  if (age != null && age < POLICY.readiness.minimum_months) {
-    transition = "До 4 полных месяцев приложение предлагает только подготовку к прикорму.";
-  } else if (age != null && age < POLICY.readiness.standard_months) {
-    transition = textureSteps[0][1];
-  } else if (item.serving_pieces) {
-    transition = piecesReadiness;
-  } else {
-    transition = "Для этого продукта используйте текстуру, указанную выше. Осваивать более сложные текстуры можно на других подходящих продуктах.";
-  }
-  if (age >= 9 && !s.profile.skills_confirmed) {
-    transition += " Если к 9 месяцам сохраняются выраженные трудности с комочками, обсудите их с педиатром или специалистом по кормлению.";
-  }
-  const canShowPieces = active() && age >= POLICY.readiness.standard_months && allowed &&
-    s.profile.skills_confirmed && ["soft_pieces", "family"].includes(s.profile.food_skill);
-  return cardSection("Переход к кусочкам", `<p>${esc(transition)}</p>`) +
-    (item.serving_pieces && canShowPieces
-      ? cardSection("Как предложить кусочками", `<p>${esc(item.serving_pieces)}</p>`)
-      : "");
+  const prepared = allowed && !glutenExcluded && (standardStart || approvedEarlyPuree);
+  const skills = allowed && standardStart && profile?.skills_confirmed
+    ? profile.food_skill : "puree";
+  const family = skills === "family" && age >= 10 && E.known(lib, s, date).has(item.id);
+  const choices = servingChoices(item, { prepared, early: approvedEarlyPuree, skills, family });
+  const note = approvedEarlyPuree && allowed
+    ? '<p class="muted">Для согласованного раннего старта используйте только форму, которую одобрил педиатр. Возраст на упаковке должен подходить.</p>'
+    : "";
+  const readiness = profile && standardStart && allowed && item.serving_pieces &&
+    !["soft_pieces", "family"].includes(skills)
+    ? '<p class="muted">Для кусочков нужны подтверждённые навыки: устойчивое вертикальное положение с поддержкой, контроль головы и корпуса, умение поднести еду ко рту и справиться с текстурой.</p>'
+    : "";
+  return cardSection("Варианты подачи", `${note}
+    ${choices.map(([heading, instructions]) => `<div class="card-choice"><h4>${esc(heading)}</h4><p>${esc(instructions)}</p></div>`).join("") ||
+      "<p>Форма подачи пока не уточнена.</p>"}${readiness}`);
 }
 
 function recipePreparation(item, foods, date) {
@@ -706,15 +694,16 @@ function details(item, { titled = false, date = day(), meal = null, showPortion 
   const content = item.ingredients ? recipePreparation(item, foods, date)
     : foodPreparation(food, date, allowed) +
       cardSection("Безопасная текстура",
-        `<p>${esc(food.serving_form ? safeTexture(food) : "Текстуру пока уточняем.")}</p><p class="muted">Кормите сидя прямо и оставайтесь рядом всё время еды.</p>`) +
-      foodReadiness(food, date, allowed);
+        `<p>${esc(food.serving_form ? safeTexture(food) : "Текстуру пока уточняем.")}</p>`);
+  const supervision = item.ingredients ? "" :
+    '<p class="muted">Кормите ребёнка в вертикальном положении и оставайтесь рядом на протяжении всего кормления.</p>';
   return `<section class="card food-details">
     ${foodIllustration(food, "story-food-detail")}
     ${titled ? "" : `<h2>${cap(item.name)}</h2>`}
     ${showPortion ? cardSection("Сколько предложить", `<p>${esc(cardPortion(date, foods, item.ingredients ? { mixed: true, ...meal } : meal))}</p>`) : ""}
     ${content}
-    ${specific || food.safety || allergy ? cardSection(warning || specific || allergens.length ? "Важные предупреждения" : "Дополнительно", `
-      ${specific}${food.safety ? `<p class="${warning ? "warning" : "muted"}">${esc(food.safety)}</p>` : ""}
+    ${specific || food.safety || allergy || supervision ? cardSection(warning || specific || allergens.length ? "Важные предупреждения" : supervision ? "Важно" : "Дополнительно", `
+      ${supervision}${specific}${food.safety ? `<p class="${warning ? "warning" : "muted"}">${esc(food.safety)}</p>` : ""}
       ${allergy ? `<p class="allergen-label">${esc(allergy)}</p>` : ""}`) : ""}
   </section>`;
 }
@@ -868,6 +857,7 @@ async function renderToday(selected) {
       <p>${esc(water)} ${esc(POLICY.feeding_reminder)} Объём — по аппетиту.</p>
       <h3>Как постепенно менять текстуру</h3>
       <ul>${textureSteps.map(([stage, text]) => `<li><strong>${esc(stage)}</strong> · ${esc(text)}</li>`).join("")}</ul>
+      <p>${esc(piecesReadiness)}</p>
       <h3>Готовое детское питание</h3>
       <ul>${jarChecklist.map((text) => `<li>${esc(text)}</li>`).join("")}</ul>
     </details>
@@ -902,15 +892,16 @@ function renderMeal(arg) {
     s.ui.lastMeal = { day: d, id };
     persist().catch(errorMessage);
   }
-  const components = meal.snapshot.components;
-  const mealContext = { count: menu.length, mixed: Boolean(components || meal.snapshot.ingredients) };
+  const components = meal.snapshot.components || [];
+  const hasMultiple = components.length > 1;
+  const mealContext = { count: menu.length, mixed: Boolean(hasMultiple || meal.snapshot.ingredients) };
   const foodItems = meal.ingredients.map((id) => idx.get(id)).filter(Boolean);
   app.innerHTML =
     title(`${dateText(d)} · ${mealSlotLabel(meal.slot)}`, cap(meal.name)) +
-    (components
+    (hasMultiple
       ? `<div class="card food-details">${cardSection("Сколько предложить", `<p>${esc(cardPortion(d, foodItems, mealContext))}</p>`)}</div>` +
         components.map(component => details(component, { date: d, showPortion: false })).join("")
-      : details(meal.snapshot, { titled: true, date: d, meal: mealContext })) +
+      : details(components[0] || meal.snapshot, { titled: true, date: d, meal: mealContext })) +
     (meal.status === "pending" && d <= day()
       ? button("✅ Поели", `ate:${d}|${id}`, "primary") +
         button("Пропустили день", `skipChoice:${d}|${id}`) +

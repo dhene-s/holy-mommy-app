@@ -524,3 +524,8 @@ nav {
 .food-details .card-topic p:last-child { margin-bottom: 0; }
 .food-details .card-choice + .card-choice { margin-top: 12px; }
 .today-guidance li + li { margin-top: 5px; }
+.food-details .card-choice {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 10px 12px;
+}
