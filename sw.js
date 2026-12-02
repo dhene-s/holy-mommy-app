@@ -1,4 +1,4 @@
-const CACHE = "holy-mommy-app-04c569289b6bbc2e";
+const CACHE = "holy-mommy-app-740f3820cf953d23";
 const FILES = ["./","./CAVEAT-OFL.txt","./DejaVuSans.ttf","./FONT-LICENSE.txt","./FONTKIT-LICENSE.txt","./PDF-LICENSE.txt","./app.js","./bootstrap.js","./card-guide.js","./caveat-bold.woff2","./engine.js","./fontkit.min.js","./icon-192.png","./icon-512.png","./icon.svg","./index.html","./library.json","./manifest.webmanifest","./names.js","./pdf-lib.min.js","./pdf.js","./policy.js","./rules.js","./store.js","./story-castle.webp","./story-child.webp","./story-icons.svg","./story-mother.webp","./story-produce.webp","./story-theme.css","./style.css"];
 self.addEventListener("install", (event) =>
   event.waitUntil(

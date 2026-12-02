@@ -34,8 +34,8 @@ const symptomChoices = ["Покраснение кожи","Сыпь","Крапи
 const note = () => "";
 const field = (label, name, value = "", type = "text", extra = "") =>
   `<label for="${name}">${label}</label><input id="${name}" name="${name}" type="${type}" value="${esc(value)}" ${extra}>`;
-const select = (label, name, options, value) =>
-  `<label for="${name}">${label}</label><select id="${name}" name="${name}">${options.map(([v, t]) => `<option value="${v}" ${v === String(value) ? "selected" : ""}>${t}</option>`).join("")}</select>`;
+const select = (label, name, options, value, id = name) =>
+  `<label for="${id}">${label}</label><select id="${id}" name="${name}">${options.map(([v, t]) => `<option value="${v}" ${v === String(value) ? "selected" : ""}>${t}</option>`).join("")}</select>`;
 const dateText = (d) => d?.split("-").reverse().join(".") || "-";
 let db,
   s,
@@ -57,6 +57,7 @@ const announce = (t) => {
 };
 let savedSignature="", pendingSaves=0, conflicted=false;
 let todayRenderedOn;
+let forecastSession, forecastCard, simulation;
 async function persist() {
   if(!pendingSaves&&JSON.stringify(s)===savedSignature)return;
   pendingSaves++;
@@ -214,6 +215,7 @@ async function render() {
   if (!s) return;
   let [route, arg] = location.hash.slice(1).split("/");
   route ||= "today";
+  if (!["plan", "forecast-meal"].includes(route)) simulation = null;
   app.dataset.screen = route;
   document
     .querySelectorAll("nav a")
@@ -263,6 +265,8 @@ async function render() {
     if (arg) $("#doctor-review")?.scrollIntoView({block:"start"});
   }
   else if (route === "meal") renderMeal(arg);
+  else if (route === "forecast-meal" && forecastCard) renderMeal(arg, forecastCard);
+  else if (route === "forecast-meal") go("plan");
   else if (route === "entry") renderEntry();
   else if (route === "editplan") renderEditPlan();
   else if (route === "shopping") renderShopping();
@@ -972,8 +976,8 @@ async function renderToday(selected) {
   const isPast = date < today;
   todayRenderedOn = today;
   const period = isToday ? currentPlan(date) : null;
-  if (period?.accepted && !period.anchor_pending && E.addDays(period.start, 23) <= today)
-    E.createPeriod(lib, s, E.addDays(period.start, 30));
+  if (period?.accepted && !period.anchor_pending && E.addDays(E.periodEnd(s, period), -7) <= today)
+    E.createPeriod(lib, s, E.periodEnd(s, period));
   const menu = isPast ? [] : E.previewMenu(lib, s, date, today);
   if (isToday) await persist();
 
@@ -1054,16 +1058,16 @@ function renderSkipChoice(arg){
  const menu=s.menus[date]||[];if(!menu.some(m=>m.id===id&&m.status==="pending")){go("today/"+date);return;}
  app.innerHTML=title("Меню дня","Что пропускаем?")+button("Только этот приём",`skip:${date}|${id}`)+button("Весь день",`skipWhole:${date}`)+`<a class="button" href="#meal/${encodeURIComponent(date+"|"+id)}">Назад</a>`;
 }
-function renderMeal(arg) {
+function renderMeal(arg, projection) {
   const [d, id] = decodeURIComponent(arg || "").split("|");
   const isFuture = d > day();
-  const menu = isFuture ? E.previewMenu(lib, s, d) : s.menus[d] || [];
+  const menu = projection?.meals || (isFuture ? E.previewMenu(lib, s, d) : s.menus[d] || []);
   const meal = menu.find((item) => item.id === id);
   if (!meal) {
     go("today");
     return;
   }
-  if (d <= day()) {
+  if (!projection && d <= day()) {
     s.ui.lastMeal = { day: d, id };
     persist().catch(errorMessage);
   }
@@ -1091,13 +1095,13 @@ function renderMeal(arg) {
       ? `<div class="card food-details">${cardSection("Сколько предложить", `<p>${esc(cardPortion(d, foodItems, mealContext))}</p>`)}</div>` +
         components.map(component => details(component, { date: d, showPortion: false })).join("")
       : details(components[0] || meal.snapshot, { titled: true, date: d, meal: mealContext })) +
-    (meal.status === "pending" && d <= day()
+    (!projection && meal.status === "pending" && d <= day()
       ? button("✅ Поели", `ate:${d}|${id}`, "primary") +
         button("Пропустили день", `skipChoice:${d}|${id}`) +
         button("Отказался", `refuse:${d}|${id}`) +
         button("Ели другой продукт", `other:${d}|${id}`)
-      : `<p>${d > day() ? "Будущий день: только просмотр. Дата и дневник не изменяются." : "Этот приём уже отмечен."}</p>`) +
-    `<a class="button" href="#today/${d}">← К меню дня</a>`;
+      : `<p>${projection ? "Только просмотр. Дневник не изменяется." : d > day() ? "Будущий день: только просмотр. Дата и дневник не изменяются." : "Этот приём уже отмечен."}</p>`) +
+    `<a class="button" href="#${projection ? "plan/" + projection.start : "today/" + d}">${projection ? "← К прогнозу месяца" : "← К меню дня"}</a>`;
 }
 
 function grouped(ids) {
@@ -1116,36 +1120,226 @@ function grouped(ids) {
     )
     .join("");
 }
+function replacePlanFoods(period, proposals) {
+  period.ids = [...new Set(period.ids.map(id => proposals.find(([from]) => from === id)?.[1] || id))];
+  period.omitted = [...new Set([...(period.omitted || []), ...proposals.map(([id]) => id)])];
+  period.replacement_ids = [...new Set([...(period.replacement_ids || []), ...proposals.map(([, id]) => id)])];
+  period.revision++;
+}
+
+function applySimulation(target, changes, date) {
+  const period = target.periods.find(item => item.start === changes.start);
+  const excluded = new Set(changes.excluded);
+  const occupied = new Set(period?.ids || []);
+  for (const [from, to] of changes.replacements) {
+    if (!occupied.has(from) || occupied.has(to) || excluded.has(to) ||
+        !E.foodOK(lib, target, to, date, true, true))
+      throw Error("Выберите безопасную замену из доступных продуктов.");
+    occupied.delete(from);
+    occupied.add(to);
+  }
+  if (period && changes.replacements.length) replacePlanFoods(period, changes.replacements);
+  if (excluded.size) {
+    target.profile.excluded_names = [...new Set([
+      ...(target.profile.excluded_names || []), ...[...excluded].map(id => idx.get(id).name),
+    ])];
+  }
+  E.reconcileProfile(lib, target, date);
+}
+
+function readSimulationChanges(form) {
+  const fields = new FormData(form);
+  const excluded = E.split(fields.get("excluded")).map(name => E.resolve(lib,name).filter(food => !food.ingredients));
+  if (excluded.some(matches => matches.length !== 1)) throw Error("Уточните названия продуктов для исключения.");
+  const from = fields.getAll("replace_from"), to = fields.getAll("replace_to");
+  if (from.some((value, index) => Boolean(value) !== Boolean(to[index])))
+    throw Error("Укажите оба продукта для каждой замены.");
+  return {...simulation, excluded:[...new Set(excluded.map(([food]) => food.id))],
+    replacements:from.map((value,index) => [value,to[index]]).filter(([value]) => value)};
+}
+
+function simulationForm(period, date) {
+  const choices = [...lib.foods].sort((a,b) => a.name.localeCompare(b.name, "ru"));
+  const recipeOptions = choices.filter(food => !period?.ids.includes(food.id) &&
+    E.foodOK(lib, s, food.id, date, true, true));
+  return `<section class="card" aria-label="Предпросмотр изменений"><h2>Предпросмотр изменений</h2>
+    <p>Вы можете посмотреть, как изменится питание малыша. Ваш текущий план и дневник пока не изменены.</p>
+    <form id="plan-simulation">
+      <label>Временно исключить продукты (через запятую)
+        <input name="excluded" value="${esc(simulation.excluded.map(id => idx.get(id).name).join(", "))}" maxlength="5000">
+      </label>
+      <details ${simulation.replacements.length || simulation.slots > 1 ? "open" : ""}><summary>Замены в текущем плане</summary>
+        ${Array.from({length:simulation.slots || 1}, (_,i) => `<fieldset>
+          ${select("Какой продукт заменить", "replace_from", [["", "Без замены"], ...(period?.ids || []).map(id => [id, cap(idx.get(id)?.name)])], simulation.replacements[i]?.[0] || "", `replace_from_${i}`)}
+          ${select("На какой продукт", "replace_to", [["", "Выберите продукт"], ...recipeOptions.map(food => [food.id, cap(food.name)])], simulation.replacements[i]?.[1] || "", `replace_to_${i}`)}
+        </fieldset>`).join("")}
+        ${button("Добавить ещё замену", "simulationAdd")}
+      </details>
+      <button>Обновить предпросмотр</button>
+    </form>
+    ${button("Применить изменения", "simulationApply", "primary")}
+    ${button("Отменить", "simulationCancel")}
+  </section>`;
+}
+
+function forecastRows(period, rows, history) {
+  const byDate = new Map();
+  for (const row of history) {
+    const list = byDate.get(row.day) || [];
+    list.push(row);
+    byDate.set(row.day, list);
+  }
+  const lines = [];
+  for (let date = period.start; date < period.end; date = E.addDays(date, 1)) {
+    const projected = rows.get(date);
+    const entries = byDate.get(date) || [];
+    lines.push(`<li><strong>${dateText(date)}</strong> · ${projected?.meals.length
+      ? projected.meals.map(meal => {
+        const tag = meal.ingredients.some(id => E.allergenGroups(idx.get(id)).length) ? " · ⚠️ Аллерген" : "";
+        const intro = meal.introduction_steps?.map(step => ` · ${step.day === 1 ? "Новый продукт" : "Знакомство"}: ${cap(idx.get(step.id)?.name)} · День ${step.day} из ${step.total}`).join("") || "";
+        return `<div>${button(`${mealSlotLabel(meal.slot)} — ${esc(meal.name)}${tag}${intro}`, `forecastDish:${date}|${meal.id}`)}</div>`;
+      }).join("") : entries.length ? entries.map(row => esc(row.name)).join(", ") :
+        esc(s.feeding_pauses?.[date] || "Нет записей или подходящего меню")}</li>`);
+  }
+  return lines.join("");
+}
+
 async function renderPlan(selected) {
-  const date = E.validDate(selected) ? selected : day(),
-    p = E.validDate(selected)
-      ? E.createPeriod(lib, s, date)
-      : currentPlan(date);
-  await persist();
-  const k = E.known(lib, s, date),
-    ids = (p?.ids || []).filter((id) => !k.has(id));
-  app.innerHTML =
-    title("План на 30 дней", "Ваш ближайший месяц") + nameIssueNotice() + earlyStartActions(date) +
-    (p && (ids.length || hasFamiliarMenu(date))
-      ? `<p>${p.anchor_pending ? "Первые 30 дней отсчитываются от первого кормления." : dateText(p.start) + " — " + dateText(E.addDays(p.start, 29))}</p><p>Ваш план знакомства с новыми продуктами на ближайшие 30 дней. Если малыш пропустит кормление или появится реакция, мы автоматически скорректируем меню.</p>${ids.length > 0 && ids.length <= 2 && p.anchor_pending ? "<p>Если для знакомства подходит мало продуктов, в другие дни меню составляется из знакомых блюд. Учитываются возраст, навыки и ограничения в профиле.</p>" : ""}${!p.accepted && p.legacy_plans?.length ? "<p class=\"notice\">План обновлён. Подтвердите новый список продуктов.</p>" : ""}${ids.length ? grouped(ids) : "<p>Новых продуктов нет. Продолжим меню из знакомых продуктов.</p>"}<details id="plan-days"><summary>План по дням</summary><ol></ol></details><div class="row">${button(p.accepted ? "✓ План принят" : "Согласовать план", `accept:${p.start}`, "primary")}${button(s.draft?.type === "replace" ? "Продолжить замены" : "Заменить продукты", `edit:${p.start}`)}</div><a class="button" href="#shopping/${p.start}">🛒 Список покупок</a>`
-      : `<p>${esc(E.reason(lib, s, date))}</p>${earlyStartNotice(date)}<a class="button" href="#settings">Проверить профиль</a><a class="button" href="#preparation">Подготовка</a>`);
-  const calendar = $("#plan-days");
-  if (calendar) calendar.ontoggle = () => {
-    const list = calendar.querySelector("ol");
-    if (!calendar.open || list.children.length) return;
-    const preview = structuredClone(s);
-    const draftPeriod = preview.periods.find(period => period.start === p.start);
-    draftPeriod.accepted = true;
-    const from = p.anchor_pending ? date : (p.start > day() ? p.start : day());
-    const end = p.anchor_pending ? E.addDays(from, 29) : E.addDays(p.start, 29);
-    const days = Math.max(0, Math.round((Date.parse(end) - Date.parse(from)) / 86400000) + 1);
-    const rows = E.forecastMenus(lib, preview, from, days);
-    list.innerHTML = rows.map(row => `<li><strong>${dateText(row.day)}</strong> · ${
-      row.meals.map(meal => esc(meal.name)).join(", ") ||
-        (preview.feeding_pauses?.[row.day] ? esc(preview.feeding_pauses[row.day]) : "Нет подходящего меню")
-    }</li>`).join("");
+  const now = day();
+  const dayLimit = E.addMonths(s.profile.born, 24);
+  const realAnchor = E.feedingAnchor(s, "");
+  const anchor = realAnchor || now;
+  const current = Math.min(E.feedingMonth(anchor, now), Math.max(0,E.feedingMonth(anchor,E.addDays(dayLimit,-1))));
+  const last = Math.max(0, E.feedingMonth(anchor, E.addDays(dayLimit, -1)));
+  const index = E.validDate(selected) ? Math.min(last, E.feedingMonth(anchor, selected)) : current;
+  if (now >= dayLimit && !realAnchor) {
+    app.innerHTML = title("План прикорма", "Прогноз завершён") + "<p>Прогноз доступен до двухлетнего возраста.</p>";
+    return;
+  }
+  const start = E.addMonths(anchor, index);
+  const edge = E.addMonths(anchor, index + 1);
+  const end = edge < dayLimit ? edge : dayLimit;
+  const period = {start, end};
+  const date = start > now ? start : now;
+  const previous = index < current || now >= dayLimit;
+  const currentStart = E.addMonths(anchor,current);
+  const knownPeriod = s.periods.find(item => item.start === currentStart || item.anchor_pending);
+  const editable = index === current && !previous && !simulation;
+  const currentPeriod = editable ? currentPlan(now) : knownPeriod;
+  if (editable && currentPeriod?.accepted && !currentPeriod.anchor_pending && E.addDays(E.periodEnd(s, currentPeriod), -7) <= now)
+    E.createPeriod(lib, s, E.periodEnd(s, currentPeriod));
+  const live = previous ? null : index === current ? currentPeriod : s.periods.find(item => item.start === start);
+  if (editable) await persist();
+  const status = previous ? "Завершённый период" : live && !live.accepted ? "Ожидает согласования" :
+    live && index === current ? "Текущий план" : "Прогноз";
+  const history = s.diary.filter(row => row.day >= start && row.day < end);
+  const controls = `<div class="today-date-controls" role="group" aria-label="Выбор месяца">
+    ${index ? `<a class="button" href="#plan/${E.addMonths(anchor,index-1)}" aria-label="Предыдущий месяц">←</a>` : "<span></span>"}
+    <strong>${index + 1}-й месяц прикорма</strong>
+    ${index < last ? `<a class="button" href="#plan/${E.addMonths(anchor,index+1)}" aria-label="Следующий месяц">→</a>` : "<span></span>"}
+    </div>${index !== current ? '<a class="button" href="#plan">Вернуться к текущему месяцу</a>' : ""}`;
+  if (location.hash.split("/")[0] !== "#plan") return;
+  app.innerHTML = title("План на месяц", "Ваш ближайший месяц") + controls +
+    `<p>${dateText(start)} — ${dateText(E.addDays(end,-1))} · ${status}</p>
+    ${realAnchor ? "" : "<p>Даты предварительные и уточнятся после первого фактического кормления.</p>"}
+    ${live && !live.accepted && live.legacy_plans?.length ? '<p class="notice">План обновлён. Подтвердите новый список продуктов.</p>' : ""}
+    ${!live && index === current && !previous ? `<p>${esc(E.reason(lib,s,now))}</p>` : ""}
+    ${index > current ? "<p>Предварительный план. Будет автоматически уточняться по мере знакомства малыша с продуктами.</p>" : ""}
+    ${nameIssueNotice()} ${index === current ? earlyStartActions(now) : ""}
+    ${simulation ? simulationForm(currentPeriod, now) : button("Попробовать изменить план", "simulationStart")}
+    <section id="plan-overview" aria-live="polite"></section>
+    <details id="plan-days"><summary>Посмотреть меню на месяц</summary><ol></ol></details>
+    ${!simulation && live && (live.ids.length || hasFamiliarMenu(date)) ? `<div class="row">
+      ${button(live.accepted ? "✓ План принят" : "Согласовать план", `accept:${live.start}`, "primary")}
+      ${button(s.draft?.type === "replace" ? "Продолжить замены" : "Заменить продукты", `edit:${live.start}`)}
+      </div><a class="button" href="#shopping/${live.start}">🛒 Список покупок</a>` : ""}`;
+  const form = $("#plan-simulation");
+  if (form) form.onsubmit = event => {
+    event.preventDefault();
+    run(() => {
+      const changes = readSimulationChanges(form);
+      applySimulation(structuredClone(s), changes, now);
+      simulation = changes;
+      renderPlan(selected).catch(errorMessage);
+    });
   };
 
+  const panel = $("#plan-overview");
+  const calendar = $("#plan-days");
+  calendar.open = forecastCard?.start === start;
+  forecastCard = null;
+  const draw = (ids, rows, model = s) => {
+    const visibleRows = new Map([...rows].filter(([date]) => date >= start && date < end));
+    for (const row of history) {
+      if (row.day >= now || !row.snapshot || row.status !== "eaten") continue;
+      const actual = visibleRows.get(row.day) || {day:row.day,meals:[]};
+      actual.meals.push({id:row.id,slot:row.slot,name:row.name,ingredients:row.ingredients,
+        newIDs:row.newIDs || [],snapshot:row.snapshot,status:"done"});
+      visibleRows.set(row.day,actual);
+    }
+    const startAge = E.months(s.profile.born,start), endAge = E.months(s.profile.born,E.addDays(end,-1));
+    const mealCounts = [...visibleRows.values()].filter(row => row.meals.length).map(row => row.meals.length);
+    const serving = E.textureSuggestion(s.profile, date);
+    const familiar = [...E.known(lib, model, E.addDays(start,-1))].map(id => idx.get(id));
+    const previousCategories = new Set(familiar.map(food => food?.category));
+    const previousAllergens = new Set(familiar.flatMap(E.mainAllergenGroups));
+    const categories = [...new Set(ids.map(id => idx.get(id)?.category))]
+      .filter(category => category && !previousCategories.has(category));
+    const allergens = [...new Set(ids.flatMap(id => E.mainAllergenGroups(idx.get(id))))]
+      .filter(group => !previousAllergens.has(group));
+    panel.innerHTML = `<h2>Новые продукты</h2>${ids.length ? grouped(ids) : "<p>Новых продуктов нет.</p>"}
+      <section class="card"><h2>Развитие питания</h2>
+        <p>Возраст малыша: ${startAge === endAge ? startAge : `${startAge}–${endAge}`} мес.</p>
+        <p>Приёмы прикорма в день: ${mealCounts.length ? [...new Set(mealCounts)].sort().join("–") : E.slots(s.profile,date).length}.</p>
+        <p>Новые категории: ${esc(categories.join(", ") || "—")}.</p>
+        <p>Новые аллергены: ${esc(allergens.join(", ") || "—")}.</p>
+        <p>${esc(serving?.text || piecesReadiness)} Текстура меняется после подтверждения навыков.</p></section>`;
+    calendar.ontoggle = () => {
+      if (!calendar.open) return;
+      calendar.querySelector("ol").innerHTML = forecastRows(period, visibleRows, history);
+      calendar.onclick = event => {
+        const action = event.target.closest("[data-action^='forecastDish:']");
+        if (!action) return;
+        const key = action.dataset.action.slice("forecastDish:".length);
+        const row = visibleRows.get(key.split("|")[0]);
+        if (!row) return;
+        forecastCard = {...row, start};
+        go("forecast-meal/" + encodeURIComponent(key));
+      };
+    };
+  };
+  if (previous) {
+    const knownBefore = E.known(lib,s,E.addDays(start,-1));
+    draw([...new Set(history.filter(row => row.status === "eaten" && !row.consumption_unknown)
+      .flatMap(row => row.ingredients))].filter(id => !knownBefore.has(id)), new Map());
+    return;
+  }
+
+  const signature = JSON.stringify([now,s.profile,s.diary,s.periods,s.decisions,s.feeding_pauses,s.meal_overrides,s.menus,s.changes,simulation]);
+  if (forecastSession?.signature !== signature) {
+    const copy = structuredClone(s);
+    if (simulation) applySimulation(copy, simulation, now);
+    forecastSession = {signature, session:E.monthlyForecast(copy,now)};
+  }
+  const {session} = forecastSession;
+  if (live && !simulation) draw(live.ids.filter(id => !E.known(lib,s,now).has(id)), session.rows);
+  else panel.innerHTML = '<p>Рассчитываем прогноз…</p>';
+  const openMenu = () => {
+    if (!calendar.open) return;
+    calendar.querySelector("ol").innerHTML = "<li>Рассчитываем прогноз…</li>";
+  };
+  calendar.ontoggle = openMenu;
+  while (session.next < end && panel.isConnected) {
+    await new Promise(resolve => setTimeout(resolve, 0));
+    if (panel.isConnected) E.advanceForecast(lib,session,end,2);
+  }
+  if (!panel.isConnected) return;
+  const existing = E.known(lib,s,now);
+  const ids = [...new Set([...session.rows.values()].filter(row => row.day >= start && row.day < end)
+    .flatMap(row => row.meals).filter(meal => meal.status === "pending").flatMap(meal => meal.newIDs))]
+    .filter(id => !existing.has(id));
+  draw(live && !simulation ? live.ids.filter(id => !existing.has(id)) : ids,session.rows,session.state);
+  calendar.ontoggle();
 }
 
 function renderEntry() {
@@ -1567,7 +1761,7 @@ function renderShopping() {
   const days = Math.max(
     0,
     Math.round(
-      (Date.parse(E.addDays(period.start, 30)) - Date.parse(from)) / 86400000,
+      (Date.parse(E.periodEnd(s, period, period.anchor_pending ? from : period.start)) - Date.parse(from)) / 86400000,
     ),
   );
   for (const projected of E.forecastMenus(lib, s, from, days)) {
@@ -1884,6 +2078,28 @@ app.addEventListener("click", (e) => {
       go("editplan");
       return;
     }
+    if (action === "simulationStart" || action === "simulationCancel") {
+      simulation = action === "simulationStart"
+        ? {start:s.periods.find(item => item.anchor_pending || (item.start <= day() && E.periodEnd(s,item) > day()))?.start, excluded:[], replacements:[]} : null;
+      renderPlan(location.hash.split("/")[1]).catch(errorMessage);
+      return;
+    }
+    if (action === "simulationAdd" && simulation) {
+      const changes = readSimulationChanges($("#plan-simulation"));
+      simulation = {...changes, slots:(simulation.slots || 1) + 1};
+      renderPlan(location.hash.split("/")[1]).catch(errorMessage);
+      return;
+    }
+    if (action === "simulationApply" && simulation) {
+      if (!confirm("Применить изменения к действующему плану?")) return;
+      const updated = structuredClone(s);
+      applySimulation(updated, readSimulationChanges($("#plan-simulation")), day());
+      s = updated;
+      simulation = null;
+      await persist();
+      renderPlan(location.hash.split("/")[1]).catch(errorMessage);
+      return;
+    }
     if (action === "confirmreplace") {
       const d = s.draft,
         p = s.periods.find((p) => p.start === d.start);
@@ -1893,21 +2109,7 @@ app.addEventListener("click", (e) => {
         d.proposals.some(([, id]) => !E.foodOK(lib, s, id, d.start, true, true))
       )
         throw Error("Ограничения изменились. Проверьте замены.");
-      p.ids = [
-        ...new Set(
-          p.ids.map((id) => d.proposals.find(([a]) => a === id)?.[1] || id),
-        ),
-      ];
-      p.omitted = [
-        ...new Set([...(p.omitted || []), ...d.proposals.map(([id]) => id)]),
-      ];
-      p.replacement_ids = [
-        ...new Set([
-          ...(p.replacement_ids || []),
-          ...d.proposals.map(([, id]) => id),
-        ]),
-      ];
-      p.revision++;
+      replacePlanFoods(p, d.proposals);
       s.changes.push({
         at: new Date().toISOString(),
         action: "replace",
@@ -1976,7 +2178,7 @@ document
     const date = day();
     const awaitingDoctor = Object.entries(s.decisions).some(([id, status]) => status === "pending" && idx.has(id));
     const awaitingPlan = s.periods.some(period => !period.accepted &&
-      (period.anchor_pending || E.addDays(period.start, 30) > date) &&
+      (period.anchor_pending || E.periodEnd(s, period) > date) &&
       (period.ids.length || hasFamiliarMenu(period.start)));
     if (awaitingDoctor || awaitingPlan) return;
     e.preventDefault();

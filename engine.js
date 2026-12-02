@@ -7,6 +7,16 @@ export const PLANNER_VERSION = "methodology-v2.5.2";
 // Disposable projections never migrate plans or recursively build more projections.
 const projections = new WeakSet();
 const previews = new WeakMap();
+const forecastCache = new WeakMap();
+function forecastMemo(s) {
+  const cache = forecastCache.get(s);
+  if (cache && cache.length !== s.diary.length) {
+    cache.length = s.diary.length;
+    cache.known.clear();
+    cache.foods.clear();
+  }
+  return cache;
+}
 export const CONSENT_VERSION = "pwa-v2-2026-11-27.1";
 export const NOTICE =
   "Методика прикорма разработана с учётом консультации педиатра. Приложение помогает планировать питание здорового ребёнка с учётом его возраста, навыков и индивидуальной переносимости продуктов. При заболеваниях, аллергии или особенностях развития необходимы индивидуальные рекомендации врача.";
@@ -43,6 +53,49 @@ export function months(born, day) {
     [by, bm, bd] = born.split("-").map(Number);
   return (y - by) * 12 + m - bm - (d < bd ? 1 : 0);
 }
+// Each boundary is calculated from the original anchor, including after a short month.
+export function addMonths(day, count) {
+  const date = new Date(day + "T12:00Z");
+  const originalDay = date.getUTCDate();
+  date.setUTCDate(1);
+  date.setUTCMonth(date.getUTCMonth() + count);
+  const lastDay = new Date(date);
+  lastDay.setUTCMonth(lastDay.getUTCMonth() + 1, 0);
+  date.setUTCDate(Math.min(originalDay, lastDay.getUTCDate()));
+  return date.toISOString().slice(0, 10);
+}
+export function feedingAnchor(s, date) {
+  return [s.profile?.feeding_started_on, s.profile?.feeding_start_date].find(validDate) ||
+    s.diary.filter(actuallyAte).map(row => row.day).sort()[0] || date;
+}
+export function feedingMonth(anchor, date) {
+  const offset = Math.max(0, months(anchor, date));
+  return date >= addMonths(anchor, offset + 1) ? offset + 1 : offset;
+}
+export function periodEnd(s, period, date = period.start) {
+  const anchor = feedingAnchor(s, period.anchor_pending ? date : period.start);
+  return addMonths(anchor, feedingMonth(anchor, date) + 1);
+}
+function migrateCalendar(s) {
+  if (s.calendar_months || !validDate(s.profile?.born)) return;
+  const anchor = feedingAnchor(s, "");
+  if (!anchor) return;
+  const occupied = new Set();
+  for (const period of [...s.periods].sort((a,b) => a.start.localeCompare(b.start))) {
+    if (period.anchor_pending) continue;
+    const min = feedingMonth(anchor, period.start);
+    const next = addMonths(anchor, min + 1);
+    const start = next <= addDays(period.start, 14) ? next : addMonths(anchor, min);
+    if (occupied.has(start)) continue;
+    occupied.add(start);
+    if (period.start !== start) {
+      if (s.draft?.type === "replace" && s.draft.start === period.start) s.draft.start = start;
+      period.start = start;
+    }
+  }
+  s.calendar_months = true;
+}
+
 export function emptyState() {
   return {
     schema: 2,
@@ -85,7 +138,7 @@ export function profileNameIssues(lib, profile, state=null) {
 }
 export function reconcileProfile(lib,s,date=today(s.profile?.zone)) {
  const approvals=new Map();
- for(const p of s.periods)if(!p.ids.length&&(p.anchor_pending||addDays(p.start,30)>date)){
+ for(const p of s.periods)if(!p.ids.length&&(p.anchor_pending||periodEnd(s, p)>date)){
    if(p.accepted)approvals.set(p,new Set(p.initial_ids||[]));p.accepted=false;
  }
  refreshPeriods(lib,s,date);
@@ -311,6 +364,8 @@ export function introduction(lib, s, id, asOf = today(s.profile?.zone)) {
   };
 }
 export function known(lib, s, asOf = today(s.profile?.zone)) {
+  const cache = forecastMemo(s)?.known;
+  if (cache?.has(asOf)) return new Set(cache.get(asOf));
   const set = new Set(declaredKnown(lib, s.profile));
   const evidence = new Map();
   const reviews = (s.changes || []).filter(change=>change.action==="doctor_review");
@@ -334,6 +389,7 @@ export function known(lib, s, asOf = today(s.profile?.zone)) {
       set.delete(change.food_id);
   const b = blocked(lib, s);
   for (const id of b) set.delete(id);
+  if (cache) cache.set(asOf, new Set(set));
   return set;
 }
 const blockedCache = new WeakMap();
@@ -406,7 +462,7 @@ export function openEarlyPlan(lib, s, date) {
     const approved = [...(period.initial_ids || [])];
     if (approved.length) {
       // Restore only the originally selected goals after a blocked legacy projection.
-      const end = addDays(period.anchor_pending ? date : period.start, 29);
+      const end = addDays(periodEnd(s, period, period.anchor_pending ? date : period.start), -1);
       period.ids = approved.filter(id => !familiar.has(id) && foodOK(lib, s, id, end, true));
     } else if (!period.accepted || !hasFamiliarMeal) {
       period.accepted = false;
@@ -446,14 +502,14 @@ export function reason(lib, s, day) {
 
   return "С учётом ограничений безопасных вариантов пока нет. Нужна консультация педиатра; ограничения не отключаются.";
 }
-export function foodOK(
-  lib,
-  s,
-  key,
-  day,
-  ingredient = false,
-  allowNextStage = false,
-) {
+export function foodOK(lib, s, key, day, ingredient = false, allowNextStage = false) {
+  const cache = forecastMemo(s)?.foods;
+  if (!cache) return evaluateFood(lib,s,key,day,ingredient,allowNextStage);
+  const stamp = `${day}|${key}|${ingredient}|${allowNextStage}`;
+  if (!cache.has(stamp)) cache.set(stamp,evaluateFood(lib,s,key,day,ingredient,allowNextStage));
+  return cache.get(stamp);
+}
+function evaluateFood(lib, s, key, day, ingredient, allowNextStage) {
   const f = lib.foods.find((f) => f.id === key),
     p = s.profile;
   if (
@@ -798,15 +854,18 @@ function componentSnapshot(lib, parts) {
 }
 export function createPeriod(lib, s, start = today(s.profile?.zone)) {
   if (!ready(s.profile, start)) return null;
+  const requested = start;
   const existing = s.periods.find(
-    (p) => p.start <= start && addDays(p.start, 30) > start,
+    (p) => p.start <= requested && periodEnd(s, p) > requested,
   );
   if (existing) {
-    ensurePeriod(lib, s, existing, start);
+    ensurePeriod(lib, s, existing, requested);
     return existing;
   }
-  const k = known(lib, s, start),
-    end = addDays(start, 29),
+  const anchor = feedingAnchor(s, start);
+  start = addMonths(anchor, feedingMonth(anchor, start));
+  const k = known(lib, s, requested),
+    end = addDays(periodEnd(s, {start}), -1),
     foods = lib.foods.filter(
       (f) =>
         planFoodOK(lib, s, f.id, end, true) &&
@@ -835,7 +894,7 @@ export function createPeriod(lib, s, start = today(s.profile?.zone)) {
   };
   s.periods.push(period);
   if (!projections.has(s)) {
-    projectPeriod(lib, s, period, start);
+    projectPeriod(lib, s, period, requested);
     period.initial_ids = [...period.ids];
   }
   return period;
@@ -843,7 +902,7 @@ export function createPeriod(lib, s, start = today(s.profile?.zone)) {
 // Select monthly goals from actual possible introduction events, not library size.
 function projectPeriod(lib, s, period, from) {
   const start = period.anchor_pending ? from : (from > period.start ? from : period.start),
-    end = period.anchor_pending ? addDays(start, 29) : addDays(period.start, 29);
+    end = addDays(periodEnd(s, period, period.anchor_pending ? start : period.start), -1);
   if (start > end) return;
   const copy = structuredClone(s),
     target = copy.periods.find((p) => p.start === period.start),
@@ -902,20 +961,21 @@ function recoverEarlyAgreement(s) {
   }
 }
 export function upgradePlanning(lib, s, from = today(s.profile?.zone)) {
+  migrateCalendar(s);
   recoverEarlyAgreement(s);
   recoverReactionReviews(lib, s);
   if (s.diary.length && !Object.hasOwn(s, "methodology_v25_from"))
     s.methodology_v25_from = from;
   for (const p of s.periods)
-    if (p.anchor_pending || addDays(p.start, 30) > from) ensurePeriod(lib, s, p, from);
+    if (p.anchor_pending || periodEnd(s, p) > from) ensurePeriod(lib, s, p, from);
   return s;
 }
 export function refreshPeriods(lib, s, from = today(s.profile?.zone)) {
   if (!ready(s.profile, from)) return;
   for (const p of s.periods) {
-    if (addDays(p.start, 30) <= from && !p.anchor_pending) continue;
+    if (periodEnd(s, p) <= from && !p.anchor_pending) continue;
     const date = p.start > from ? p.start : from,
-      end = addDays(p.start, 29),
+      end = addDays(periodEnd(s, p), -1),
       k = known(lib, s, date),
       omitted = new Set(p.omitted || []);
     const restricted = blocked(lib, s);
@@ -995,7 +1055,7 @@ export function setFeedingPause(lib, s, date, reason, from = today(s.profile?.zo
   else {
     delete s.feeding_pauses[date];
     for (const period of s.periods) {
-      if (!period.anchor_pending && addDays(period.start, 30) <= from) continue;
+      if (!period.anchor_pending && periodEnd(s, period) <= from) continue;
       const approved = new Set(period.initial_ids || []);
       period.ids = [...new Set([...period.ids, ...(period.deferred_ids || []).filter(id => approved.has(id))])];
     }
@@ -1105,41 +1165,34 @@ export function getMenu(lib, s, day = today(s.profile?.zone)) {
   const knownFoods = lib.foods.filter(
     (f) => k.has(f.id) && foodOK(lib, s, f.id, day),
   );
-  const last = (id) =>
-    s.diary
-      .filter(
-        (r) =>
-          r.day < day && r.status === "eaten" && r.ingredients.includes(id),
-      )
-      .map((r) => r.day)
-      .sort()
-      .at(-1) || "0000";
-  const lastDish = (id) =>
-    s.diary
-      .filter((r) => r.day < day && r.status === "eaten" && r.dish_id === id)
-      .map((r) => r.day)
-      .sort()
-      .at(-1) || "0000";
+  const lastFoodDates = new Map(), lastDishDates = new Map(), lastCategoryDates = new Map();
+  const index = libraryIndex(lib);
+  const remember = (map, key, date) => {
+    if (!map.has(key) || map.get(key) < date) map.set(key,date);
+  };
+  for (const row of s.diary) {
+    if (row.day >= day || row.status !== "eaten") continue;
+    remember(lastDishDates,row.dish_id,row.day);
+    for (const id of row.ingredients) {
+      remember(lastFoodDates,id,row.day);
+      remember(lastCategoryDates,index.get(id)?.category,row.day);
+    }
+  }
+  const last = id => lastFoodDates.get(id) || "0000";
+  const lastDish = id => lastDishDates.get(id) || "0000";
+  const categoryLast = category => lastCategoryDates.get(category) || "0000";
+  const yesterday = addDays(day,-1);
+  const repeatPriority = new Map();
+  const repeat = id => {
+    if (!repeatPriority.has(id)) repeatPriority.set(id,reviewedRepeatPriority(lib,s,index.get(id),day));
+    return repeatPriority.get(id);
+  };
   const recipePool = lib.recipes.filter(
     (r) =>
       r.category !== "Соусы" &&
       recipeOK(lib, s, r.id, day, true) &&
       ingredients(lib, r.id).every((id) => k.has(id) || newIds.includes(id)),
   );
-  const categoryLast = (c) => {
-    let date = "0000";
-    for (const row of s.diary)
-      if (
-        row.day < day &&
-        row.status === "eaten" &&
-        row.ingredients.some(
-          (id) => lib.foods.find((f) => f.id === id)?.category === c,
-        ) &&
-        row.day > date
-      )
-        date = row.day;
-    return date;
-  };
   const weights = POLICY.diversity.weights;
   const oldestRegular = [...POLICY.diversity.regular_groups].sort((a, b) =>
     categoryLast(a).localeCompare(categoryLast(b)),
@@ -1196,38 +1249,26 @@ export function getMenu(lib, s, day = today(s.profile?.zone)) {
         ingredients(lib, r.id).some(
           (id) =>
             k.has(id) &&
-            reviewedRepeatPriority(
-              lib,
-              s,
-              lib.foods.find((f) => f.id === id),
-              day,
-            ) > 0,
+            repeat(id) > 0,
         )
       )
         score += weights.regular_category;
       if (
         POLICY.diversity.avoid_consecutive_same_dish &&
-        lastDish(r.id) === addDays(day, -1)
+        lastDish(r.id) === yesterday
       )
         score -= weights.same_dish_yesterday;
       return score;
     };
-    matching.sort(
-      (a, b) =>
-        recipeScore(b) - recipeScore(a) ||
-        ingredients(lib, a.id)
-          .map(last)
-          .sort()[0]
-          .localeCompare(ingredients(lib, b.id).map(last).sort()[0]) ||
-        lastDish(a.id).localeCompare(lastDish(b.id)),
-    );
+    const scores = new Map(matching.map(recipe => [recipe.id,recipeScore(recipe)]));
+    const recency = new Map(matching.map(recipe => [recipe.id,ingredients(lib,recipe.id).map(last).sort()[0]]));
+    matching.sort((a,b) => scores.get(b.id) - scores.get(a.id) ||
+      recency.get(a.id).localeCompare(recency.get(b.id)) ||
+      lastDish(a.id).localeCompare(lastDish(b.id)));
     if (matching.length) {
-      const best = recipeScore(matching[0]),
-        scoreBest = matching.filter(
-          (r) =>
-            recipeScore(r) === best &&
-            lastDish(r.id) === lastDish(matching[0].id),
-        );
+      const best = scores.get(matching[0].id);
+      const scoreBest = matching.filter(recipe => scores.get(recipe.id) === best &&
+        lastDish(recipe.id) === lastDish(matching[0].id));
       item =
         scoreBest[Math.floor(Date.parse(day) / 86400000) % scoreBest.length];
     }
@@ -1312,8 +1353,7 @@ export function getMenu(lib, s, day = today(s.profile?.zone)) {
         )
         .sort(
           (a, b) =>
-            reviewedRepeatPriority(lib, s, b, day) -
-              reviewedRepeatPriority(lib, s, a, day) ||
+            repeat(b.id) - repeat(a.id) ||
             Number(Boolean(mainAllergenGroups(b).length)) - Number(Boolean(mainAllergenGroups(a).length)) ||
             Number(
               new Set([...usedCategories(), ...uniqueCategories(lib, ids)]).has(
@@ -1331,7 +1371,7 @@ export function getMenu(lib, s, day = today(s.profile?.zone)) {
         );
       if (
         sides[0] &&
-        (reviewedRepeatPriority(lib, s, sides[0], day) > 0 ||
+        (repeat(sides[0].id) > 0 ||
           categoryLast(sides[0].category) <
             [...uniqueCategories(lib, ids)].map(categoryLast).sort().at(-1))
       ) {
@@ -1770,13 +1810,13 @@ export function reminders(
       route: "today",
     });
   const p = s.periods.find(
-    (p) => !p.anchor_pending && p.start <= date && addDays(p.start, 30) > date,
+    (p) => !p.anchor_pending && p.start <= date && periodEnd(s, p) > date,
   );
-  if (p && date >= addDays(p.start, 23))
+  if (p && date >= addDays(periodEnd(s, p), -7))
     result.push({
       kind: "next_month",
       text: "Пора согласовать меню прикорма на следующий месяц",
-      route: "plan/" + addDays(p.start, 30),
+      route: "plan/" + periodEnd(s, p),
     });
   return result;
 }
@@ -1791,17 +1831,42 @@ export function forecastMenus(
     result = [];
   projections.add(copy);
   for (let n = 0; n < days; n++) {
-    const date = addDays(start, n),
-      menu = getMenu(lib, copy, date);
-    result.push({ day: date, meals: structuredClone(menu), provisional: true });
-    for (const meal of menu) {
-      if (meal.status !== "pending") continue;
-      if (!copy.menus[date]?.some((m) => m.id === meal.id))
-        copy.menus[date] = [...(copy.menus[date] || []), structuredClone(meal)];
-      record(lib, copy, { day: date, mealID: meal.id }, date);
-    }
+    const date = addDays(start, n);
+    result.push(projectDay(lib, copy, date));
   }
   return result;
+}
+
+function projectDay(lib, copy, date) {
+  const menu = getMenu(lib, copy, date);
+  const result = { day: date, meals: structuredClone(menu), provisional: true };
+  for (const meal of menu) {
+    if (meal.status !== "pending") continue;
+    if (!copy.menus[date]?.some(item => item.id === meal.id))
+      copy.menus[date] = [...(copy.menus[date] || []), structuredClone(meal)];
+    record(lib, copy, { day: date, mealID: meal.id }, date);
+  }
+  return result;
+}
+
+// A forecast session advances once through the calendar and retains only viewed rows.
+export function monthlyForecast(s, now) {
+  const state = structuredClone(s);
+  state.changes = state.changes.filter(change => change.action !== "adapt_plan");
+  projections.add(state);
+  forecastCache.set(state, {length:state.diary.length,known:new Map(),foods:new Map()});
+  return { state, next: now, rows: new Map() };
+}
+export function advanceForecast(lib, session, end, size = 5) {
+  const {state} = session;
+  const limit = Math.min(size, Math.max(0, Math.round((Date.parse(end)-Date.parse(session.next))/86400000)));
+  for (let i = 0; i < limit; i++) {
+    const date = session.next;
+    const period = currentPeriod(lib, state, date);
+    if (period) period.accepted = true;
+    session.rows.set(date, projectDay(lib, state, date));
+    session.next = addDays(date, 1);
+  }
 }
 
 // A future screen uses the same sequential forecast as monthly goals/shopping.
@@ -1823,7 +1888,7 @@ export function previewMenu(lib, s, date, from = today(s.profile?.zone)) {
 export function hasUnmarkedMeals(lib, s, date, now = today(s.profile?.zone)) {
   if (date >= now || s.feeding_pauses?.[date]) return false;
   const period = s.periods.find(p => p.accepted && !p.anchor_pending &&
-    p.start <= date && date < addDays(p.start, 30));
+    p.start <= date && date < periodEnd(s, p));
   if (!period && !s.menus[date]?.length) return false;
 
   const rows = s.diary.filter(row => row.source_day === date ||
