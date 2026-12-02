@@ -56,17 +56,37 @@ const announce = (t) => {
   setTimeout(() => ($("#status").textContent = ""), 6000);
 };
 let savedSignature="", pendingSaves=0, conflicted=false;
+let todayRenderedOn;
 async function persist() {
   if(!pendingSaves&&JSON.stringify(s)===savedSignature)return;
   pendingSaves++;
   try {const written=await save(db,s);savedSignature=JSON.stringify(written);} finally {pendingSaves--;}
 }
-async function syncOnFocus() {
- if(!db||!s||working||pendingSaves||conflicted)return;
- try {const latest=await load(db);if((latest._revision||0)!==(s._revision||0)){s=latest;savedSignature=JSON.stringify(s);onboarding=s.draft?.type==="onboarding"?s.draft.answers:null;step=s.draft?.step||0;await render();}}catch(error){errorMessage(error)}
+function todayNeedsRefresh() {
+  return app.dataset.screen === "today" && todayRenderedOn && todayRenderedOn !== day();
 }
-window.addEventListener("focus",syncOnFocus);
-document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible")syncOnFocus()});
+async function syncOnFocus() {
+  if (!db || !s || working || pendingSaves || conflicted) return;
+  try {
+    const latest = await load(db);
+    if ((latest._revision || 0) !== (s._revision || 0)) {
+      s = latest;
+      savedSignature = JSON.stringify(s);
+      onboarding = s.draft?.type === "onboarding" ? s.draft.answers : null;
+      step = s.draft?.step || 0;
+      await render();
+    } else if (todayNeedsRefresh()) await render();
+  } catch (error) {
+    errorMessage(error);
+  }
+}
+window.addEventListener("focus", syncOnFocus);
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") syncOnFocus();
+});
+setInterval(() => {
+  if (document.visibilityState === "visible" && todayNeedsRefresh()) syncOnFocus();
+}, 60_000);
 function go(route) {
   if (location.hash === "#" + route) render();
   else location.hash = route;
@@ -234,7 +254,14 @@ async function render() {
   if (route === "swap") renderSwap(arg);
   else if (route === "clarify") renderClarify(arg);
   else if (route === "plan") await renderPlan(arg);
-  else if (route === "diary") renderDiary();
+  else if (route === "diary") {
+    if (arg) {
+      delete s.ui.doctorReview;
+      if (s.decisions[arg] === "pending" && idx.has(arg)) s.ui.doctorReview = arg;
+    }
+    renderDiary();
+    if (arg) $("#doctor-review")?.scrollIntoView({block:"start"});
+  }
   else if (route === "meal") renderMeal(arg);
   else if (route === "entry") renderEntry();
   else if (route === "editplan") renderEditPlan();
@@ -906,7 +933,36 @@ function todayDiaryCard(row) {
       ${serving ? `<small class="meal-meta">${esc(serving)}</small>` : ""}
       ${note ? `<small class="meal-meta">${esc(note)}</small>` : ""}
     </div>
-  </article>`;
+  </article>
+    ${row.status === "eaten" ? button("Изменить запись", `editentry:${row.id}`) : ""}`;
+}
+
+function todayApprovals(period, date) {
+  const reviews = lib.foods.filter(food => s.decisions[food.id] === "pending");
+  const plan = period && !period.accepted && (period.ids.length || hasFamiliarMenu(date))
+    ? period : s.periods.find(item => item.start > date && !item.accepted &&
+      (item.ids.length || hasFamiliarMenu(item.start)));
+  if (!reviews.length && !plan) return "";
+  return `<section class="today-approvals card" aria-labelledby="today-approvals-heading">
+    <h2 id="today-approvals-heading">На согласовании</h2>
+    ${reviews.map(food => `<div class="today-approval">
+      <h3>🩺 ${cap(food.name)}</h3>
+      <p>Знакомство приостановлено. Ожидается решение врача.</p>
+      <a class="button" href="#diary/${esc(food.id)}">Указать решение врача</a>
+    </div>`).join("")}
+    ${plan ? `<div class="today-approval">
+      <h3>📋 Новый план прикорма готов</h3>
+      <p>Посмотрите продукты, с которыми малыш познакомится в ближайший месяц.</p>
+      <a class="button" href="${plan === period ? "#plan" : `#plan/${plan.start}`}">Посмотреть план</a>
+    </div>` : ""}
+  </section>`;
+}
+
+function currentPlan(date) {
+  const period = E.currentPeriod(lib, s, date);
+  if (period?.accepted && !period.anchor_pending && period.projected_from < date)
+    E.refreshPeriods(lib, s, date);
+  return period;
 }
 
 async function renderToday(selected) {
@@ -914,25 +970,30 @@ async function renderToday(selected) {
   const date = E.validDate(selected) ? selected : today;
   const isToday = date === today;
   const isPast = date < today;
-  const period = isToday ? E.currentPeriod(lib, s, date) : null;
+  todayRenderedOn = today;
+  const period = isToday ? currentPlan(date) : null;
+  if (period?.accepted && !period.anchor_pending && E.addDays(period.start, 23) <= today)
+    E.createPeriod(lib, s, E.addDays(period.start, 30));
   const menu = isPast ? [] : E.previewMenu(lib, s, date, today);
   if (isToday) await persist();
 
   const age = E.months(s.profile.born, date);
   const suggestion = E.textureSuggestion(s.profile, date);
-  const nearing = period && !period.anchor_pending && E.addDays(period.start, 23) <= date;
   const needsPlan = period && !period.accepted && (period.ids.length || hasFamiliarMenu(date));
   const reason = E.reason(lib, s, date);
   const safetyNotice = nameIssueNotice();
   const medicalRisk = s.profile.risk !== "no" || !s.profile.ready;
-  const eveningReminder = isToday && E.reminders(s, menu, date).find((r) => r.kind === "evening");
   const water = age >= POLICY.readiness.standard_months
     ? POLICY.water.text
     : "Вопрос воды при раннем старте согласуйте с врачом.";
   let mealCards;
   if (isPast) {
-    mealCards = s.diary.filter((row) => row.day === date).map(todayDiaryCard).join("") ||
-      '<p class="notice">За этот день нет записей в дневнике.</p>';
+    const history = s.diary.filter(row => row.day === date);
+    const missed = E.hasUnmarkedMeals(lib, s, date, today);
+    mealCards = (history.map(todayDiaryCard).join("") ||
+      '<p class="notice">За этот день нет записей в дневнике.</p>') +
+      (missed ? '<p class="notice">Неотмеченные приёмы учтены как пропуск.</p>' : "") +
+      (date >= s.profile.born ? button("Добавить запись за этот день", `addPast:${date}`) : "");
   } else if (menu.length) {
     mealCards = menu.map((meal) => todayMealCard(meal, date, isToday)).join("");
   } else if (!isToday) {
@@ -948,12 +1009,12 @@ async function renderToday(selected) {
   app.innerHTML = `<div class="today-screen">
     <h1 class="today-heading">Что сегодня на столе?</h1>
     <p class="today-child">${esc(s.profile.name)} · ${age} мес.</p>
+    ${isToday ? todayApprovals(period, date) : ""}
     ${safetyNotice}
     ${medicalRisk && (menu.length || needsPlan || date > today) ? `<p class="notice warning">${esc(reason)}</p>` : ""}
     <div class="today-meals">
       ${mealCards}
       ${isToday ? earlyStartActions(date) : ""}
-      ${needsPlan ? '<a class="button primary" href="#plan">Согласовать предварительный план</a>' : ""}
     </div>
     <details class="notice today-guidance">
       <summary>Рекомендации по прикорму</summary>
@@ -967,8 +1028,6 @@ async function renderToday(selected) {
       <h3>Готовое детское питание</h3>
       <ul>${jarChecklist.map((text) => `<li>${esc(text)}</li>`).join("")}</ul>
     </details>
-    ${eveningReminder ? `<p class="today-reminder">${esc(eveningReminder.text)}. <a href="#diary">Открыть дневник</a></p>` : ""}
-    ${nearing ? `<div class="notice">Пора согласовать следующий месяц. ${button("Посмотреть план", `nextperiod:${E.addDays(period.start, 30)}`)}</div>` : ""}
     <div class="today-date">
       ${isPast || age < POLICY.readiness.minimum_months ? "" : `<details class="notice"><summary>${esc(s.feeding_pauses?.[date] || "Отметить вакцинацию, болезнь или паузу")}</summary><form id="feeding-pause">${select("На выбранную дату", "reason", [["", "Без паузы"], ...E.feedingPauseReasons.map(reason => [reason, reason])], s.feeding_pauses?.[date] || "")}<button type="submit">Сохранить отметку</button></form></details>`}
       <div class="today-date-controls" role="group" aria-label="Выбор дня">
@@ -1061,7 +1120,7 @@ async function renderPlan(selected) {
   const date = E.validDate(selected) ? selected : day(),
     p = E.validDate(selected)
       ? E.createPeriod(lib, s, date)
-      : E.currentPeriod(lib, s, date);
+      : currentPlan(date);
   await persist();
   const k = E.known(lib, s, date),
     ids = (p?.ids || []).filter((id) => !k.has(id));
@@ -1145,7 +1204,7 @@ function renderEntry() {
   if(suspected&&!hasReaction){suspected.forEach(id=>s.decisions[id]="pending");row.review_requested=suspected;}
   const unresolved=[...(hasReaction?unknown:[]),...(!E.isEmptyName(d.suspected_name)&&suspect.status!=="resolved"?[d.suspected_name]:[])];
   for(const term of new Set(unresolved)){s.unknown_reactions ||= [];s.unknown_reactions.push({term,rowID:row.id});}
-  E.refreshPeriods(lib,s);const back=d.mealID?"today/"+d.originDay:"diary";s.draft=null;await persist();announce("Запись внесена в дневник");go(back);
+  E.refreshPeriods(lib,s);const back=d.mealID ? "today/"+d.originDay : (d.returnRoute || "diary");s.draft=null;await persist();announce("Запись внесена в дневник");go(back);
  });};
 }
 function diaryEntry(row) {
@@ -1312,7 +1371,7 @@ function renderSettings() {
             ["yes", "Включены"],
           ],
           s.profile.notifications_requested ? "yes" : "no",
-        )}${field("Утреннее напоминание внутри приложения", "time", s.profile.time || "09:00", "time")}${field("Вечернее напоминание внутри приложения", "evening_time", s.profile.evening_time || "19:00", "time")}<p class="notice">При закрытом приложении уведомления не отправляются. Здесь нет фоновой рассылки. Вечерняя проверка неотмеченных приёмов видна при открытии «Сегодня».</p><details><summary>Ранний старт</summary><p>${esc(POLICY.readiness.early_advice)}</p><label><input name="early_doctor_confirmed" type="checkbox" ${s.profile.early_doctor_confirmed ? "checked" : ""}>Ранний старт согласован с педиатром</label></details><details><summary>Аллергены и согласование врача</summary><label><input name="severe_eczema" type="checkbox" ${s.profile.severe_eczema ? "checked" : ""}>Тяжёлая экзема</label><label><input name="known_food_allergy" type="checkbox" ${s.profile.known_food_allergy ? "checked" : ""}>Известная пищевая аллергия</label><label><input name="allergen_doctor_confirmed" type="checkbox" ${s.profile.allergen_doctor_confirmed ? "checked" : ""}>Введение указанных аллергенов согласовано с врачом</label>${field("Какие продукты с аллергенами согласованы (через запятую)", "doctor_allergens", (s.profile.doctor_allergen_foods || []).map((id) => idx.get(id)?.name).join(", "), "text", 'maxlength="5000"')}<p>Это не отменяет зарегистрированную реакцию или исключение: их возвращение подтверждается в разделе проверки врача.</p></details><label><input name="skills_confirmed" type="checkbox" ${s.profile.skills_confirmed ? "checked" : ""}>Подтверждаю навыки выбранной текстуры</label>${select("Предпочтительный подход", "texture_approach", textureApproaches, s.profile.texture_approach || "mixed")}<button type="submit" class="primary">Сохранить настройки</button></form><div class="card"><h2>Управление данными</h2>${button("🔄 Начать заново / удалить данные", "reset", "danger")}<p class="muted">Удаляются анкета, согласие, план, дневник и черновики только в этой PWA. Telegram-база не затрагивается.</p></div>`
+        )}${field("Утреннее напоминание внутри приложения", "time", s.profile.time || "09:00", "time")}${field("Вечернее напоминание внутри приложения", "evening_time", s.profile.evening_time || "19:00", "time")}<p class="notice">При закрытом приложении уведомления не отправляются. Здесь нет фоновой рассылки.</p><details><summary>Ранний старт</summary><p>${esc(POLICY.readiness.early_advice)}</p><label><input name="early_doctor_confirmed" type="checkbox" ${s.profile.early_doctor_confirmed ? "checked" : ""}>Ранний старт согласован с педиатром</label></details><details><summary>Аллергены и согласование врача</summary><label><input name="severe_eczema" type="checkbox" ${s.profile.severe_eczema ? "checked" : ""}>Тяжёлая экзема</label><label><input name="known_food_allergy" type="checkbox" ${s.profile.known_food_allergy ? "checked" : ""}>Известная пищевая аллергия</label><label><input name="allergen_doctor_confirmed" type="checkbox" ${s.profile.allergen_doctor_confirmed ? "checked" : ""}>Введение указанных аллергенов согласовано с врачом</label>${field("Какие продукты с аллергенами согласованы (через запятую)", "doctor_allergens", (s.profile.doctor_allergen_foods || []).map((id) => idx.get(id)?.name).join(", "), "text", 'maxlength="5000"')}<p>Это не отменяет зарегистрированную реакцию или исключение: их возвращение подтверждается в разделе проверки врача.</p></details><label><input name="skills_confirmed" type="checkbox" ${s.profile.skills_confirmed ? "checked" : ""}>Подтверждаю навыки выбранной текстуры</label>${select("Предпочтительный подход", "texture_approach", textureApproaches, s.profile.texture_approach || "mixed")}<button type="submit" class="primary">Сохранить настройки</button></form><div class="card"><h2>Управление данными</h2>${button("🔄 Начать заново / удалить данные", "reset", "danger")}<p class="muted">Удаляются анкета, согласие, план, дневник и черновики только в этой PWA. Telegram-база не затрагивается.</p></div>`
       : '<a class="button" href="#today">Начать анкету</a>') +
     `<div class="card"><h2>Установить на телефон</h2>${button("Установить приложение", "install")}<p>Android: меню браузера → «Установить приложение». iPhone: откройте в Safari → «Поделиться» → «На экран Домой».</p><p class="muted">Для первого открытия нужен интернет. После загрузки приложение работает офлайн. Для обновления откройте с интернетом и затем закройте все окна приложения.</p>${button("Защитить локальное хранилище от автоочистки", "storage")}</div><a class="button" href="#library">📚 Библиотека</a>${home()}`;
   $("#appearance").onchange = ({ target }) => {
@@ -1709,7 +1768,7 @@ app.addEventListener("click", (e) => {
       go("today/" + d);
       return;
     }
-    if (["manual", "add"].includes(action)) {
+    if (["manual", "add", "addPast"].includes(action)) {
       if (
         s.draft?.type === "entry" &&
         !confirm("Заменить незавершённую запись новой?")
@@ -1717,7 +1776,8 @@ app.addEventListener("click", (e) => {
         return;
       s.draft = {
         type: "entry",
-        day: day(),
+        day: action === "addPast" ? value : day(),
+        ...(action === "addPast" ? {returnRoute: "today/" + value} : {}),
         name: idx.get(value)?.name || "",
         form: "-",
         quantity: "-",
@@ -1750,6 +1810,7 @@ app.addEventListener("click", (e) => {
         ...row,
         day: row.day,
         editID: row.id,
+        ...(app.dataset.screen === "today" ? {returnRoute: "today/" + row.day} : {}),
         reaction: row.reaction || "Нет реакции",
         symptoms: row.comment || "",
         suspected_name: row.suspected?.length === 1 ? idx.get(row.suspected[0])?.name || "" : "",
@@ -1765,8 +1826,11 @@ app.addEventListener("click", (e) => {
     if (action === "return" || action === "cancelReview") {
       if (action === "return") s.ui.doctorReview = value;
       else delete s.ui.doctorReview;
-      renderDiary();
-      $("#doctor-review")?.scrollIntoView({block:"start"});
+      if (action === "cancelReview" && location.hash.startsWith("#diary/")) go("diary");
+      else {
+        renderDiary();
+        $("#doctor-review")?.scrollIntoView({block:"start"});
+      }
       return;
     }
     if (action === "reviewDecision") {
@@ -1774,7 +1838,8 @@ app.addEventListener("click", (e) => {
       E.reviewIntroduction(lib,s,id,outcome,day());
       delete s.ui.doctorReview;
       await persist();
-      renderDiary();
+      if (location.hash.startsWith("#diary/")) go("diary");
+      else renderDiary();
       announce("Решение сохранено. Меню обновлено.");
       return;
     }
@@ -1783,10 +1848,6 @@ app.addEventListener("click", (e) => {
       await persist();
       announce("План принят");
       go("today");
-      return;
-    }
-    if (action === "nextperiod") {
-      go("plan/" + value);
       return;
     }
     if (action === "edit") {
@@ -1907,13 +1968,18 @@ app.addEventListener("click", (e) => {
     }
   });
 });
-// Restore the last meal of today on tab navigation, without modifying the real day.
+// Keep the last meal shortcut when the main screen has no pending decisions.
 document
   .querySelector('nav a[href="#today"]')
   .addEventListener("click", (e) => {
-    if (s?.ui.lastMeal?.day === day()) {
-      e.preventDefault();
-      go("meal/" + encodeURIComponent(day() + "|" + s.ui.lastMeal.id));
-    }
+    if (!s?.ui.lastMeal || s.ui.lastMeal.day !== day()) return;
+    const date = day();
+    const awaitingDoctor = Object.entries(s.decisions).some(([id, status]) => status === "pending" && idx.has(id));
+    const awaitingPlan = s.periods.some(period => !period.accepted &&
+      (period.anchor_pending || E.addDays(period.start, 30) > date) &&
+      (period.ids.length || hasFamiliarMenu(period.start)));
+    if (awaitingDoctor || awaitingPlan) return;
+    e.preventDefault();
+    go("meal/" + encodeURIComponent(date + "|" + s.ui.lastMeal.id));
   });
 start();

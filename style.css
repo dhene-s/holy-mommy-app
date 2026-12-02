@@ -487,12 +487,14 @@ nav {
 }
 .today-guidance > summary { min-height: 44px; }
 .today-guidance p { margin: 6px 0 10px; }
-.today-reminder,
 .today-date {
   color: #685e6c;
   font-size: .8125rem;
 }
-.today-reminder { margin: 8px 0; }
+.today-approvals h2, .today-approvals h3 { margin: 0 0 6px; }
+.today-approvals h3 { font-size: 1rem; }
+.today-approval p { margin: 0 0 8px; font-size: .9rem; }
+.today-approval + .today-approval { margin-top: 12px; }
 .today-date {
   margin-top: 12px;
   text-align: center;

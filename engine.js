@@ -965,10 +965,6 @@ export function refreshPeriods(lib, s, from = today(s.profile?.zone)) {
         before: p.ids,
         after: ids,
       });
-      if (
-        ids.some((id) => !p.ids.includes(id) && !p.initial_ids?.includes(id) && !p.restricted_ids.includes(id) && !s.diary.some((r) => r.day <= date && r.status === "eaten" && noReaction(r) && r.ingredients.includes(id)))
-      )
-        p.accepted = false;
       p.ids = ids;
       p.revision++;
     }
@@ -1821,6 +1817,31 @@ export function previewMenu(lib, s, date, from = today(s.profile?.zone)) {
     previews.set(s, cached);
   }
   return structuredClone(cached.rows[count - 1]?.meals || []);
+}
+
+// Unmarked past meals are derived for display. Only actual diary rows count as exposure.
+export function hasUnmarkedMeals(lib, s, date, now = today(s.profile?.zone)) {
+  if (date >= now || s.feeding_pauses?.[date]) return false;
+  const period = s.periods.find(p => p.accepted && !p.anchor_pending &&
+    p.start <= date && date < addDays(p.start, 30));
+  if (!period && !s.menus[date]?.length) return false;
+
+  const rows = s.diary.filter(row => row.source_day === date ||
+    (!row.source_day && row.day === date));
+  const documentedSlots = new Set(rows.filter(row => row.slot && row.slot !== "-").map(row => row.slot));
+  const manualMeals = new Set(rows.filter(row => !row.slot || row.slot === "-")
+    .map(row => JSON.stringify([row.status, [...row.ingredients].sort(), row.name]))).size;
+  let menu = s.menus[date] || [];
+  if (period && !menu.some(meal => meal.status === "pending")) {
+    // A refresh may have dropped the pending slots while preserving completed ones.
+    const copy = structuredClone(s);
+    projections.add(copy);
+    const historical = copy.periods.find(p => p.start === period.start);
+    historical.ids = [...new Set([...(period.initial_ids || []), ...period.ids])]
+      .filter(id => !period.omitted?.includes(id));
+    menu = getMenu(lib, copy, date);
+  }
+  return menu.filter(meal => meal.status === "pending" && !documentedSlots.has(meal.slot)).length > manualMeals;
 }
 
 function currentAllergenCourses(lib, s, date) {
