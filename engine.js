@@ -3,7 +3,7 @@ export { recognizeName, isEmptyName };
 import { POLICY } from "./policy.js";
 import { RULES, TUNING } from "./rules.js";
 // Browser port of bot/prikorm/meal_service.py. No Telegram, network or storage calls.
-export const PLANNER_VERSION = "methodology-v2.5.1";
+export const PLANNER_VERSION = "methodology-v2.5.2";
 // Disposable projections never migrate plans or recursively build more projections.
 const projections = new WeakSet();
 const previews = new WeakMap();
@@ -568,6 +568,33 @@ export function planFoodOK(lib, s, key, day, ingredient = false) {
   // Stage is an ordering hint; actual food permission is checked on each feeding date.
   return foodOK(lib, s, key, day, ingredient);
 }
+// Assessment is informational. It never writes a feeding or introduces an ingredient.
+export function assessPreparedLabel(lib, s, day, mainID, minimumAge, selected) {
+  const age = months(s.profile?.born, day);
+  const familiar = known(lib, s, day);
+  const exclusions = blocked(lib, s);
+  const foodByName = new Map(lib.foods.map(food => [food.name, food]));
+  const result = { ageMatches: Number.isInteger(minimumAge) && minimumAge >= 4 && age >= minimumAge,
+    restricted: [], unfamiliar: [], allergens: [], derivatives: [] };
+  for (const entry of POLICY.prepared_label.filter(item => selected.includes(item.name))) {
+    const food = foodByName.get(entry.food);
+    if (food?.id === mainID) continue;
+    if (entry.kind === "restricted") {
+      if (age < entry.minimum_age) result.restricted.push(entry.name);
+      continue;
+    }
+    if (food && (exclusions.has(food.id) ||
+        (s.profile?.unavailable_foods || []).some(name => constraintMatch(lib, name).foods.some(item => item.id === food.id)))) {
+      result.restricted.push(entry.name);
+    } else if (entry.kind === "derivative") {
+      result.derivatives.push(entry.name);
+    } else if (!food || !familiar.has(food.id)) {
+      result[entry.kind === "allergen" ? "allergens" : "unfamiliar"].push(entry.name);
+    }
+  }
+  return result;
+}
+
 export function rankFoods(lib, s, foods, day) {
   const priority = priorityFoodIds(lib, s, day),
     prior = s.periods.filter((p) => p.start < day).at(-1),
@@ -769,7 +796,10 @@ function projectPeriod(lib, s, period, from) {
     target = copy.periods.find((p) => p.start === period.start),
     k = known(lib, copy, start),
     omitted = new Set(period.omitted || []),
-    agreed = period.accepted ? new Set([...(period.ids || []), ...(period.restricted_ids || []), ...lib.foods.filter((f) => introduction(lib, s, f.id, start).status === "introducing").map((f) => f.id)]) : null,
+    agreed = period.accepted ? new Set([
+      ...(period.ids || []), ...(period.initial_ids || []), ...(period.restricted_ids || []),
+      ...lib.foods.filter(f => introduction(lib, s, f.id, start).status === "introducing").map(f => f.id),
+    ]) : null,
     candidates = rankFoods(lib, copy, lib.foods.filter((f) =>
       (!agreed || agreed.has(f.id)) && !k.has(f.id) && !omitted.has(f.id) && planFoodOK(lib, copy, f.id, end, true) &&
       !(norm(f.name) === "коровье молоко" && months(copy.profile.born, end) < 12)
@@ -882,7 +912,7 @@ export function refreshPeriods(lib, s, from = today(s.profile?.zone)) {
         after: ids,
       });
       if (
-        ids.some((id) => !p.ids.includes(id) && !p.restricted_ids.includes(id) && !s.diary.some((r) => r.day <= date && r.status === "eaten" && noReaction(r) && r.ingredients.includes(id)))
+        ids.some((id) => !p.ids.includes(id) && !p.initial_ids?.includes(id) && !p.restricted_ids.includes(id) && !s.diary.some((r) => r.day <= date && r.status === "eaten" && noReaction(r) && r.ingredients.includes(id)))
       )
         p.accepted = false;
       p.ids = ids;
@@ -936,7 +966,10 @@ export function nextIntroduction(lib, s, p, day) {
         ),
       day,
     );
-  const active = pool
+  const vegetableCarrier = lib.foods.some(food => k.has(food.id) &&
+    food.category === "Овощи" && foodOK(lib, s, food.id, day));
+  const offerable = pool.filter(food => food.category !== "Жиры" || vegetableCarrier);
+  const active = offerable
     .filter((f) => introduction(lib, s, f.id, day).status === "introducing")
     .sort(
       (a, b) =>
@@ -944,7 +977,7 @@ export function nextIntroduction(lib, s, p, day) {
         introduction(lib, s, a.id, day).count,
     );
   if (active.length) return [active[0]];
-  return pool.length ? [pool[0]] : [];
+  return offerable.slice(0, 1);
 }
 function introductionSteps(lib, s, day, ids, familiar) {
   return ids.filter(id => !familiar.has(id)).map(id => {
@@ -1085,9 +1118,9 @@ export function getMenu(lib, s, day = today(s.profile?.zone)) {
     const recipeScore = (r) => {
       const cats = uniqueCategories(lib, ingredients(lib, r.id));
       const balancedGroups = [
-        ["Овощи", "Фрукты", "Ягоды"],
-        ["Мясо и птица", "Рыба и морепродукты", "Яйца", "Бобовые"],
-        ["Крупы"],
+        ["Овощи", "Фрукты и ягоды"],
+        ["Мясо и птица", "Рыба и морепродукты", "Яйца", "Бобовые и соя"],
+        ["Крупы и злаки"],
       ];
       let score = experience >= 30 && months(s.profile.born, day) >= 9
         ? balancedGroups.filter(group => group.some(category => cats.has(category))).length * 2
@@ -1156,7 +1189,7 @@ export function getMenu(lib, s, day = today(s.profile?.zone)) {
       ) {
         let parts = [...newFoods];
         if (parts.some((f) => f.category === "Жиры")) {
-          const carrier = knownFoods.find((f) => !allergenGroups(f).length);
+          const carrier = knownFoods.find(f => f.category === "Овощи" && !allergenGroups(f).length);
           if (!carrier) continue;
           parts.unshift(carrier);
         }
@@ -1213,7 +1246,7 @@ export function getMenu(lib, s, day = today(s.profile?.zone)) {
     snapshot ||= snapshotItem(lib, item);
     // Repeat familiar allergens by recency, never with an invented medical frequency.
     if (
-      slot === "Обед" &&
+      slot === (daySlots.includes("Обед") ? "Обед" : "Завтрак") &&
       experience >= POLICY.introduction.first_month_days &&
       !freshAllergen
     ) {
@@ -1231,6 +1264,7 @@ export function getMenu(lib, s, day = today(s.profile?.zone)) {
           (a, b) =>
             reviewedRepeatPriority(lib, s, b, day) -
               reviewedRepeatPriority(lib, s, a, day) ||
+            Number(Boolean(mainAllergenGroups(b).length)) - Number(Boolean(mainAllergenGroups(a).length)) ||
             Number(
               new Set([...usedCategories(), ...uniqueCategories(lib, ids)]).has(
                 a.category,
@@ -1727,10 +1761,20 @@ export function previewMenu(lib, s, date, from = today(s.profile?.zone)) {
   return structuredClone(cached.rows[count - 1]?.meals || []);
 }
 
-function canOfferChange(lib,s,date,meal,item,mode,otherMeals=[]) {
+function currentAllergenCourses(lib, s, date) {
+  return lib.foods.filter(food => {
+    if (!mainAllergenGroups(food).length) return false;
+    const progress = introduction(lib, s, food.id, date);
+    return (progress.status === "introducing" && progress.count > 0) ||
+      (progress.status === "deferred" && Boolean(progress.last));
+  }).map(food => food.id);
+}
+
+function canOfferChange(lib,s,date,meal,item,mode,otherMeals,allergenCourses) {
  if(!item||item.id===meal.key&&mode==='same'||!eligible(lib,s,item,date,true))return false;
  const ids=ingredients(lib,item.id),k=known(lib,s,date),fresh=ids.filter(id=>!k.has(id));
  if(fresh.length && !slots(s.profile,date).slice(0,2).includes(meal.slot))return false;
+ if(fresh.length && allergenCourses.some(id=>!fresh.includes(id)))return false;
  if(mode==='same' && (fresh.some(id=>!meal.newIDs.includes(id))||meal.newIDs.some(id=>!ids.includes(id))))return false;
  if(mode==='familiar'&&fresh.length)return false;
  if(mode==='new'&&(!lib.foods.some(f=>f.id===item.id)||fresh.length!==1||meal.newIDs.includes(item.id)))return false;
@@ -1743,12 +1787,13 @@ function canOfferChange(lib,s,date,meal,item,mode,otherMeals=[]) {
 export function mealChangeOptions(lib,s,date,mealID) {
  const menu=getMenu(lib,s,date),meal=menu.find(m=>m.id===mealID);
  if(!meal||meal.status!=='pending')return {same:[],new:[],familiar:[]};
- const all=[...lib.recipes,...lib.foods],out={};
- for(const mode of ['same','new','familiar']){const items=all.filter(item=>canOfferChange(lib,s,date,meal,item,mode,menu));out[mode]=mode==='new'?rankFoods(lib,s,items,date):items;}
+ const all=[...lib.recipes,...lib.foods],out={},allergenCourses=currentAllergenCourses(lib,s,date);
+ for(const mode of ['same','new','familiar']){const items=all.filter(item=>canOfferChange(lib,s,date,meal,item,mode,menu,allergenCourses));out[mode]=mode==='new'?rankFoods(lib,s,items,date):items;}
  return out;
 }
 function applyMealOverrides(lib,s,date,menu) {
- const k=known(lib,s,date);
+ if (!menu.some(meal => meal.status === "pending" && s.meal_overrides?.[meal.id]?.day === date)) return menu;
+ const k=known(lib,s,date),allergenCourses=currentAllergenCourses(lib,s,date);
  return menu.map(m=>{
   const o=s.meal_overrides?.[m.id];if(!o||o.day!==date||m.status!=='pending')return m;
   const item=libraryIndex(lib).get(o.key),ids=item?ingredients(lib,item.id):[];
@@ -1756,6 +1801,7 @@ function applyMealOverrides(lib,s,date,menu) {
   const fresh=ids.filter(id=>!k.has(id)),prior=known(lib,s,addDays(date,-1)),exposed=s.diary.filter(r=>r.day===date&&r.status==='eaten').flatMap(r=>r.ingredients).filter(id=>!prior.has(id));
   if(fresh.some(id=>!exposed.includes(id))&&exposed.length)return m;
   if(o.mode==='familiar'&&fresh.length)return m;
+  if(fresh.length && allergenCourses.some(id=>!fresh.includes(id)))return m;
   if(fresh.length && !slots(s.profile,date).slice(0,2).includes(m.slot))return m;
   const others=menu.filter(x=>x.id!==m.id&&x.status==='pending').flatMap(x=>x.newIDs),combined=[...new Set([...fresh,...others])];
   if (combined.length > 1 || (combined.length && s.feeding_pauses?.[date])) return m;

@@ -25,11 +25,21 @@ export const POLICY = {
   },
   "priority_groups": [
     {
-      "label": "Разнообразие продуктов",
+      "label": "Разнообразие продуктов и состав готового питания",
       "items": [
         {
           "names": [
             "кабачок"
+          ]
+        },
+        {
+          "names": [
+            "рис"
+          ]
+        },
+        {
+          "names": [
+            "подсолнечное масло"
           ]
         },
         {
@@ -39,12 +49,12 @@ export const POLICY = {
         },
         {
           "names": [
-            "гречка"
+            "яблоко"
           ]
         },
         {
           "names": [
-            "яблоко"
+            "гречка"
           ]
         },
         {
@@ -59,22 +69,12 @@ export const POLICY = {
         },
         {
           "names": [
-            "кукурузная крупа"
-          ]
-        },
-        {
-          "names": [
             "куриное яйцо"
           ]
         },
         {
           "names": [
             "груша"
-          ]
-        },
-        {
-          "names": [
-            "тыква"
           ]
         },
         {
@@ -89,12 +89,12 @@ export const POLICY = {
         },
         {
           "names": [
-            "цветная капуста"
+            "тыква"
           ]
         },
         {
           "names": [
-            "рис"
+            "кукурузная крупа"
           ]
         }
       ]
@@ -410,5 +410,70 @@ export const POLICY = {
     "maximum_meals": 1,
     "preferred_texture": "puree",
     "unified_priority": true
-  }
+  },
+  "prepared_label": [
+    {
+      "name": "Рисовая мука",
+      "food": "рис",
+      "kind": "food"
+    },
+    {
+      "name": "Рисовый крахмал",
+      "food": "рис",
+      "kind": "derivative"
+    },
+    {
+      "name": "Кукурузный крахмал",
+      "food": "кукурузная крупа",
+      "kind": "derivative"
+    },
+    {
+      "name": "Картофельный крахмал",
+      "food": "картофель",
+      "kind": "derivative"
+    },
+    {
+      "name": "Подсолнечное масло",
+      "food": "подсолнечное масло",
+      "kind": "food"
+    },
+    {
+      "name": "Рафинированное рапсовое масло",
+      "kind": "derivative"
+    },
+    {
+      "name": "Оливковое масло",
+      "food": "оливковое масло",
+      "kind": "food"
+    },
+    {
+      "name": "Сливочное масло",
+      "food": "сливочное масло",
+      "kind": "allergen"
+    },
+    {
+      "name": "Молочный компонент",
+      "food": "коровье молоко",
+      "kind": "allergen"
+    },
+    {
+      "name": "Пшеничная мука",
+      "food": "пшеница",
+      "kind": "allergen"
+    },
+    {
+      "name": "Другой основной аллерген",
+      "kind": "allergen"
+    },
+    {
+      "name": "Добавленная соль",
+      "kind": "restricted",
+      "minimum_age": 12
+    },
+    {
+      "name": "Добавленный сахар",
+      "kind": "restricted",
+      "minimum_age": 24
+    }
+  ]
 };
