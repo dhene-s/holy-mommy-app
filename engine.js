@@ -149,8 +149,69 @@ export const allergenGroups = (f) => [
     ...(f.allergen ? [f.allergen] : []),
   ]),
 ];
-const noReaction = (r) =>
-  ["-", "Нет реакции", "нет реакции", ""].includes(r.reaction ?? "-");
+const noReaction = row =>
+  !row.symptom_codes?.length && ["-", "нет реакции", ""].includes(norm(row.reaction ?? "-"));
+const actuallyAte = row =>
+  ["eaten", "offered"].includes(row.status) && !row.consumption_unknown;
+
+export const doctorOutcomes = {
+  continue: "Продолжить знакомство с текущего этапа, засчитав предыдущую пробу",
+  repeat: "Повторить последний день знакомства",
+  restart: "Начать знакомство заново",
+  deferred: "Отложить продукт",
+  excluded: "Исключить продукт",
+};
+
+export function reactionReviewsForRow(s, row) {
+  return (s.changes || []).filter(change => change.action === "doctor_review" && change.row_ids?.includes(row.id));
+}
+
+function progressFromRows(s, rows, id, required, reviews = s.changes || []) {
+  const credited = new Map(), repeated = new Set();
+  let restart = null;
+  for (const change of reviews) {
+    if (change.action !== "doctor_review" || change.food_id !== id) continue;
+    if (change.outcome === "continue") change.row_ids.forEach(rowID => credited.set(rowID, change.row_revisions?.[rowID] || 0));
+    if (change.outcome === "repeat" && change.last_day) repeated.add(change.last_day);
+    if (change.outcome === "restart") restart = change.last_day || change.day;
+  }
+  const dates = new Map();
+  for (const row of rows) {
+    if ((restart && row.day <= restart) || repeated.has(row.day)) continue;
+    dates.set(row.day, (dates.get(row.day) ?? true) && (noReaction(row) || credited.get(row.id) === (row.reaction_revision || 0)));
+  }
+  return { ...introductionProgress(dates, required, s.methodology_v25_from), restarted: Boolean(restart) };
+}
+
+// Preserve prior explicit decisions. Older entries without a decision must be reviewed.
+export function recoverReactionReviews(lib, s) {
+  const foods = new Set(lib.foods.map(food => food.id));
+  for (const row of s.diary) {
+    if (!actuallyAte(row) || noReaction(row)) continue;
+    for (const id of row.suspected?.length ? row.suspected : row.ingredients || []) {
+      if (foods.has(id) && !Object.hasOwn(s.decisions, id)) s.decisions[id] = "pending";
+    }
+  }
+  return s;
+}
+
+export function reviewIntroduction(lib, s, id, outcome, day = today(s.profile?.zone)) {
+  if (!Object.hasOwn(doctorOutcomes, outcome) || !lib.foods.some(food => food.id === id) ||
+      !["pending", "deferred", "excluded", "returned"].includes(s.decisions[id]) || !validDate(day))
+    throw Error("Выберите продукт на проверке и решение врача.");
+  const rows = s.diary.filter(row => actuallyAte(row) && row.day <= day && row.ingredients.includes(id));
+  const last = rows.map(row => row.day).sort().at(-1) || null;
+  // Only reactogenic records attributed to this product can be explicitly credited.
+  const relevant = rows.filter(row => !noReaction(row) &&
+    (!row.suspected?.length || row.suspected.includes(id)));
+  if (s.decisions[id] === "returned" && !relevant.length) throw Error("Нет записи о реакции для этого продукта.");
+  const rowIDs = relevant.map(row => row.id);
+  const revisions = Object.fromEntries(relevant.map(row => [row.id, row.reaction_revision || 0]));
+  s.changes.push({action:"doctor_review", at:new Date().toISOString(), food_id:id,
+    outcome, day, last_day:last, row_ids:rowIDs, row_revisions:revisions});
+  s.decisions[id] = ["deferred", "excluded"].includes(outcome) ? outcome : "returned";
+  refreshPeriods(lib, s, day);
+}
 const declaredCache = new WeakMap();
 function declaredKnown(lib, profile) {
   if (!profile) return new Set();
@@ -185,7 +246,6 @@ function introductionProgress(dates, required, cutoff) {
   let completed = false;
   for (const [date, tolerated] of [...dates].sort(([a], [b]) => a.localeCompare(b))) {
     if (!tolerated) {
-      count = 0;
       legacyRun = 0;
       previous = null;
       continue;
@@ -205,8 +265,14 @@ function introductionProgress(dates, required, cutoff) {
 export function introduction(lib, s, id, asOf = today(s.profile?.zone)) {
   const f = lib.foods.find((f) => f.id === id);
   if (!f) return { status: "unknown", count: 0 };
-  if (s.decisions[id] === "excluded") return { status: "excluded", count: 0 };
-  if (s.decisions[id] === "pending") return { status: "review", count: 0 };
+  const rows = s.diary.filter(row => row.day <= asOf && actuallyAte(row) && row.ingredients.includes(id));
+  const last = rows.map(row => row.day).sort().at(-1) || null;
+  const total = introductionDays(f);
+  const progress = progressFromRows(s, rows, id, total);
+  const counts = {count:progress.count,total,last,factualDays:new Set(rows.map(row=>row.day)).size};
+  if (s.decisions[id] === "excluded") return {status:"excluded",...counts};
+  if (s.decisions[id] === "pending") return {status:"review",...counts};
+  if (s.decisions[id] === "deferred") return {status:"deferred",...counts};
   if (blocked(lib, s).has(id)) {
     const groups = allergenGroups(f);
     const excluded = Object.entries(s.decisions).some(
@@ -217,26 +283,11 @@ export function introduction(lib, s, id, asOf = today(s.profile?.zone)) {
         ).some((g) => groups.includes(g)),
     );
     const family = (s.profile?.excluded_names || []).some(term=>constraintMatch(lib,term).foods.some(item=>item.id===id));
-    return { status: excluded || family ? "excluded" : "review", count: 0 };
+    return { status: excluded || family ? "excluded" : "review", ...counts };
   }
-  const declared = declaredKnown(lib, s.profile).has(id);
-  const rows = s.diary
-    .filter(
-      (r) =>
-        r.day <= asOf &&
-        ["eaten", "offered"].includes(r.status) &&
-        !r.consumption_unknown &&
-        r.ingredients.includes(id),
-    )
-    .sort((a, b) => a.day.localeCompare(b.day));
-  const dates = new Map();
-  for (const row of rows)
-    dates.set(row.day, (dates.get(row.day) ?? true) && noReaction(row));
-  const required = introductionDays(f);
-  const progress = introductionProgress(dates, required, s.methodology_v25_from);
-  const last = rows.at(-1)?.day || null;
+  const declared = !progress.restarted && declaredKnown(lib, s.profile).has(id);
   if (declared || progress.completed)
-    return { status: "introduced", count: required, total: required, last, declared };
+    return { status: "introduced", ...counts, count:total, declared };
   const refused = s.diary
     .filter(
       (r) =>
@@ -246,11 +297,11 @@ export function introduction(lib, s, id, asOf = today(s.profile?.zone)) {
   if (refused && addDays(refused.day, TUNING.refusal_retry_days) > asOf)
     return {
       status: "deferred",
-      count: 0,
+      ...counts,
       retry: addDays(refused.day, TUNING.refusal_retry_days),
       last,
     };
-  if (rows.length) return { status: "introducing", count: progress.count, total: required, last };
+  if (rows.length) return { status: "introducing", ...counts };
   return {
     status: s.periods.some((p) => p.ids.includes(id))
       ? "planned"
@@ -262,23 +313,25 @@ export function introduction(lib, s, id, asOf = today(s.profile?.zone)) {
 export function known(lib, s, asOf = today(s.profile?.zone)) {
   const set = new Set(declaredKnown(lib, s.profile));
   const evidence = new Map();
-  for (const row of s.diary)
-    if (
-      row.day <= asOf &&
-      ["eaten", "offered"].includes(row.status) &&
-      !row.consumption_unknown
-    )
-      for (const id of row.ingredients) {
-        if (!evidence.has(id)) evidence.set(id, new Map());
-        const dates = evidence.get(id);
-        dates.set(row.day, (dates.get(row.day) ?? true) && noReaction(row));
-      }
-  const index = libraryIndex(lib);
-  for (const [id, dates] of evidence) {
-    const food = index.get(id);
-    if (food && introductionProgress(dates, introductionDays(food), s.methodology_v25_from).completed)
-      set.add(id);
+  const reviews = (s.changes || []).filter(change=>change.action==="doctor_review");
+  for (const row of s.diary) {
+    if (row.day > asOf || !actuallyAte(row)) continue;
+    for (const id of row.ingredients) {
+      if (!evidence.has(id)) evidence.set(id, []);
+      evidence.get(id).push(row);
+    }
   }
+  const index = libraryIndex(lib);
+  for (const [id, rows] of evidence) {
+    const food = index.get(id);
+    if (!food) continue;
+    const progress = progressFromRows(s, rows, id, introductionDays(food),reviews);
+    if (progress.restarted) set.delete(id);
+    if (progress.completed) set.add(id);
+  }
+  for (const change of reviews)
+    if (change.action === "doctor_review" && change.outcome === "restart" && !evidence.has(change.food_id))
+      set.delete(change.food_id);
   const b = blocked(lib, s);
   for (const id of b) set.delete(id);
   return set;
@@ -850,6 +903,7 @@ function recoverEarlyAgreement(s) {
 }
 export function upgradePlanning(lib, s, from = today(s.profile?.zone)) {
   recoverEarlyAgreement(s);
+  recoverReactionReviews(lib, s);
   if (s.diary.length && !Object.hasOwn(s, "methodology_v25_from"))
     s.methodology_v25_from = from;
   for (const p of s.periods)
@@ -1323,6 +1377,7 @@ export function record(
     form = "-",
     quantity = "-",
     reaction = "-",
+    symptomCodes = [],
     comment = "",
     ids,
     skip = false,
@@ -1359,6 +1414,7 @@ export function record(
     form: form.trim() || "-",
     quantity: quantity.trim() || "-",
     reaction: reaction.trim() ? reaction : "-",
+    ...(symptomCodes.length ? {symptom_codes: [...symptomCodes]} : {}),
     comment,
     ingredients: actual,
     newIDs: actual.filter(id=>!known(lib,s,day).has(id)),
@@ -1495,7 +1551,7 @@ export function validateBackup(data, lib) {
     !s.ui
   )
     throw Error("Неполные данные");
-  if(s.unknown_reactions!=null&&(!Array.isArray(s.unknown_reactions)||s.unknown_reactions.some(r=>!r||typeof r.term!=="string"||r.resolvedID&&(!index.has(r.resolvedID)||!["pending","returned","excluded"].includes(s.decisions[r.resolvedID])))))throw Error("Некорректные сведения о неуточнённой реакции");
+  if(s.unknown_reactions!=null&&(!Array.isArray(s.unknown_reactions)||s.unknown_reactions.some(r=>!r||typeof r.term!=="string"||r.resolvedID&&(!index.has(r.resolvedID)||!["pending","returned","excluded","deferred"].includes(s.decisions[r.resolvedID])))))throw Error("Некорректные сведения о неуточнённой реакции");
   if(s.meal_overrides!=null&&(typeof s.meal_overrides!=="object"||Array.isArray(s.meal_overrides)||Object.values(s.meal_overrides).some(o=>!o||!validDate(o.day)||!index.has(o.key)||!["same","new","familiar"].includes(o.mode))))throw Error("Некорректные замены меню");
   if (s.profile) {
     const p = s.profile;
@@ -1573,6 +1629,10 @@ export function validateBackup(data, lib) {
   if (
     s.diary.length > 50000 ||
     s.periods.length > 300 ||
+    s.changes.some(change => change?.action === "doctor_review" &&
+      (!Object.hasOwn(doctorOutcomes,change.outcome) || !index.has(change.food_id) ||
+       !validDate(change.day) || (change.last_day != null && !validDate(change.last_day)) ||
+       !Array.isArray(change.row_ids) || change.row_ids.some(id=>typeof id!=="string"))) ||
     s.diary.some(
       (r) =>
         (r.photo != null &&
@@ -1585,6 +1645,8 @@ export function validateBackup(data, lib) {
         typeof r.createdAt !== "string" ||
         typeof r.slot !== "string" ||
         (r.comment != null && typeof r.comment !== "string") ||
+        (r.symptom_codes != null && (!Array.isArray(r.symptom_codes) ||
+          r.symptom_codes.some(symptom => typeof symptom !== "string"))) ||
         (r.newIDs != null &&
           (!Array.isArray(r.newIDs) ||
             r.newIDs.some((id) => !r.ingredients.includes(id)))) ||
@@ -1614,7 +1676,7 @@ export function validateBackup(data, lib) {
     Object.entries(s.decisions).some(
       ([id, v]) =>
         !lib.foods.some((f) => f.id === id) ||
-        !["pending", "returned", "excluded"].includes(v),
+        !["pending", "returned", "excluded", "deferred"].includes(v),
     )
   )
     throw Error("Некорректные ограничения");

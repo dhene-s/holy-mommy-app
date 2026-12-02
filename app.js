@@ -22,14 +22,15 @@ const cap = (v) =>
   esc(String(v || "-").replace(/^./u, (c) => c.toLocaleUpperCase("ru")));
 const statusText = (v) =>
   ({
-    introduced: "Введён",
-    introducing: `Знакомство: день ${v.count} из ${v.total}`,
+    introduced: "Продукт введён",
+    introducing: v.count ? `Знакомство: день ${v.count} из ${v.total}` : "Знакомство предстоит продолжить",
     planned: "Запланирован",
-    review: "На проверке у врача",
+    review: "Знакомство приостановлено. Ожидается консультация врача.",
     excluded: "Исключён",
     deferred: "Отложен",
     not_introduced: "Не введён",
   })[v.status] || "Неизвестный продукт";
+const symptomChoices = ["Покраснение кожи","Сыпь","Крапивница","Зуд","Отёк","Рвота","Изменение стула","Затруднённое дыхание","Другая реакция"];
 const note = () => "";
 const field = (label, name, value = "", type = "text", extra = "") =>
   `<label for="${name}">${label}</label><input id="${name}" name="${name}" type="${type}" value="${esc(value)}" ${extra}>`;
@@ -807,6 +808,7 @@ function renderCard(id) {
   }
   app.innerHTML =
     title("Карточка", cap(item.name)) +
+    (active() && !item.ingredients ? `<p class="notice">${statusText(E.introduction(lib,s,item.id))}</p>` : "") +
     details(item, { titled: true }) +
     (active()
       ? `<div class="notice ${E.eligible(lib, s, item, day()) ? "" : "warning"}">${E.eligible(lib, s, item, day()) ? "Доступно с текущими возрастом, навыками и ограничениями." : "Не предлагается автоматически с текущим возрастом, навыками или ограничениями."}</div>${button("➕ Добавить в дневник", `add:${id}`, "primary")}${!item.ingredients ? button("✅ Уже пробовали", `known:${id}`) : ""}`
@@ -1013,7 +1015,7 @@ function renderMeal(arg) {
   const allergens = [...new Set(foodItems.flatMap(E.mainAllergenGroups))];
   const steps = (meal.introduction_steps || []).map(step => {
     const name = meal.ingredients.length > 1 ? `${cap(idx.get(step.id)?.name)} · ` : "";
-    return `<p><strong>${esc(name)}Новое знакомство · День ${step.day} из ${step.total}</strong></p>`;
+    return `<p><strong>${esc(name)}${step.day === 1 ? "Новое знакомство" : "Знакомство"} · День ${step.day} из ${step.total}</strong></p>`;
   }).join("");
   const timing = steps ? "В первой половине дня, при хорошем самочувствии." : {
     "Завтрак": "Утром.",
@@ -1091,83 +1093,136 @@ function renderEntry() {
  const d=s.draft?.type==="entry"?s.draft:null;if(!d){go("diary");return;}
  d.originDay ||= d.day;d.ids ||= [...(d.ingredients||[])];d.consumed_ids ||= [...(d.ids||[])];
  if(!d.v23_entry_normalized){d.symptoms=[d.symptoms,d.extra_comment].filter(Boolean).filter((v,i,a)=>a.indexOf(v)===i).join("\n");d.v23_entry_normalized=true;}
- const reactions=["Нет реакции","Покраснение кожи","Сыпь","Крапивница","Зуд","Отёк","Рвота","Изменение стула","Затруднённое дыхание","Другая реакция"];
+ const reactions = ["Нет реакции", ...symptomChoices];
  if(d.reaction==="Другое")d.reaction="Другая реакция";
  if(!d.reaction||d.reaction==="-")d.reaction="Нет реакции";
- if(!reactions.includes(d.reaction)){d.symptoms ||= d.reaction;d.reaction="Другая реакция";}
+ const displayedReaction = reactions.includes(d.reaction) ? d.reaction : "Другая реакция";
+ const selectedSymptoms = d.symptom_codes || [];
+ const reactionAdvice = () => {
+   const symptoms = [d.reaction,...(d.symptom_codes || [])];
+   const individual = symptoms.map(symptom=>E.reactionGuidance(symptom,d.symptoms))
+     .find(guide=>guide.urgent);
+   return individual || E.reactionGuidance(symptoms.join(" "),d.symptoms);
+ };
  const selectedForms=(d.form||"").toLocaleLowerCase("ru").split(", ");
  const chips=()=>d.consumed_ids.map(id=>`<span class="food-chip">${cap(idx.get(id)?.name)} ${button("×",`removeIngredient:${id}`)}</span>`).join("");
- app.innerHTML=title("Дневник","Что получилось попробовать?")+`<form id="entry">${d.consumption_unknown?'<label><input name="confirm_ate" type="checkbox" required>Подтверждаю, что ребёнок действительно съел продукт</label>':""}${field("Дата","date",d.day,"date",`required max="${day()}"`)}<label>Продукты</label>${d.planned?`<div class="food-chips">${chips()}</div>`:field("Фактически съели (через запятую)","name",d.name,"text",'required maxlength="5000"')}<div id="urgent" class="emergency" hidden></div>${select("Реакция","reaction",reactions.map(r=>[r,r]),d.reaction||"Нет реакции")}<div id="reaction-advice" class="notice lavender" hidden></div><fieldset><legend>Форма подачи</legend>${["Пюре","Кусочки"].map(v=>`<label><input name="serving" type="checkbox" value="${v}" ${selectedForms.includes(v.toLocaleLowerCase("ru"))?"checked":""}>${v}</label>`).join("")}</fieldset><details><summary>Указать съеденный объём</summary>${field("Фактическое количество", "quantity", d.quantity === "-" ? "" : d.quantity || "", "text", 'maxlength="100"')}</details><label for="symptoms">Комментарий (необязательно)</label><textarea id="symptoms" name="symptoms" maxlength="5000">${esc(d.symptoms||d.extra_comment||"")}</textarea><label for="suspected">Продукт на проверку врачу (необязательно)</label><input id="suspected" name="suspected_name" list="suspected-options" value="${esc(d.suspected_name||idx.get(d.suspected)?.name||"")}" maxlength="500"><datalist id="suspected-options"></datalist><div id="reaction-photo" hidden><details><summary>Фото реакции — по желанию</summary><label for="photo">Фото только на устройстве</label><input id="photo" type="file" accept="image/jpeg,image/png,image/webp"><label><input type="checkbox" id="photo-consent">Разрешаю сохранить выбранное фото в дневнике</label>${d.photo?"<p>Фото сохранено в черновике</p>":""}</details></div><button class="primary" type="submit">Сохранить</button><a class="button" href="#${esc(d.returnRoute||(d.mealID?"meal/"+encodeURIComponent(d.originDay+"|"+d.mealID):"diary"))}">Назад</a></form>`;
+ app.innerHTML=title("Дневник","Что получилось попробовать?")+`<form id="entry">${d.consumption_unknown?'<label><input name="confirm_ate" type="checkbox" required>Подтверждаю, что ребёнок действительно съел продукт</label>':""}${field("Дата","date",d.day,"date",`required max="${day()}"`)}<label>Продукты</label>${d.planned?`<div class="food-chips">${chips()}</div>`:field("Фактически съели (через запятую)","name",d.name,"text",'required maxlength="5000"')}<div id="urgent" class="emergency" hidden></div>${select("Реакция","reaction",reactions.map(r=>[r,r]),displayedReaction)}<details><summary>Дополнительные симптомы</summary>${symptomChoices.map(symptom=>`<label><input type="checkbox" name="symptom_codes" value="${esc(symptom)}" ${selectedSymptoms.includes(symptom) ? "checked" : ""}> ${esc(symptom)}</label>`).join("")}</details><div id="reaction-advice" class="notice lavender" hidden></div><fieldset><legend>Форма подачи</legend>${["Пюре","Кусочки"].map(v=>`<label><input name="serving" type="checkbox" value="${v}" ${selectedForms.includes(v.toLocaleLowerCase("ru"))?"checked":""}>${v}</label>`).join("")}</fieldset><details><summary>Указать съеденный объём</summary>${field("Фактическое количество", "quantity", d.quantity === "-" ? "" : d.quantity || "", "text", 'maxlength="100"')}</details><label for="symptoms">Комментарий (необязательно)</label><textarea id="symptoms" name="symptoms" maxlength="5000">${esc(d.symptoms||d.extra_comment||"")}</textarea><label for="suspected">Продукт на проверку врачу (необязательно)</label><input id="suspected" name="suspected_name" list="suspected-options" value="${esc(d.suspected_name||idx.get(d.suspected)?.name||"")}" maxlength="500"><datalist id="suspected-options"></datalist><div id="reaction-photo" hidden><details><summary>Фото реакции — по желанию</summary><label for="photo">Фото только на устройстве</label><input id="photo" type="file" accept="image/jpeg,image/png,image/webp"><label><input type="checkbox" id="photo-consent">Разрешаю сохранить выбранное фото в дневнике</label>${d.photo?"<p>Фото сохранено в черновике</p>":""}</details></div><button class="primary" type="submit">Сохранить</button><a class="button" href="#${esc(d.returnRoute||(d.mealID?"meal/"+encodeURIComponent(d.originDay+"|"+d.mealID):"diary"))}">Назад</a></form>`;
  const form=$("#entry");
  function actualIDs(){if(d.planned)return d.consumed_ids;return [...new Set(E.split(d.name).flatMap(n=>{const r=E.recognizeName(lib,n);return r.status==="resolved"?E.ingredients(lib,r.matches[0].id):[]}))];}
- function advice(){const guide=E.reactionGuidance(d.reaction,d.symptoms);$("#urgent").hidden=!guide.urgent;$("#urgent").textContent=guide.urgent?guide.text:"";$("#reaction-advice").hidden=!guide.text||guide.urgent;$("#reaction-advice").textContent=guide.text;$("#reaction-photo").hidden=d.reaction==="Нет реакции"&&!guide.urgent;$("#suspected-options").innerHTML=actualIDs().map(id=>`<option value="${esc(idx.get(id)?.name)}">`).join("");}
- form.oninput=(event)=>{const f=new FormData(form);Object.assign(d,{day:f.get("date"),name:d.planned?d.name:f.get("name"),form:f.getAll("serving").join(", ")||(event?.target?.name==="serving"?"-":d.form||"-"),reaction:f.get("reaction"),quantity:f.get("quantity")?.trim()||"-",symptoms:f.get("symptoms"),suspected_name:f.get("suspected_name")});advice();persist().catch(errorMessage);};form.onchange=form.oninput;advice();
+ function advice(){const guide=reactionAdvice();$("#urgent").hidden=!guide.urgent;$("#urgent").textContent=guide.urgent?guide.text:"";$("#reaction-advice").hidden=!guide.text||guide.urgent;$("#reaction-advice").textContent=guide.text;$("#reaction-photo").hidden=d.reaction==="Нет реакции"&&!d.symptom_codes?.length&&!guide.urgent;$("#suspected-options").innerHTML=actualIDs().map(id=>`<option value="${esc(idx.get(id)?.name)}">`).join("");}
+ form.oninput=(event)=>{const f=new FormData(form);Object.assign(d,{day:f.get("date"),name:d.planned?d.name:f.get("name"),form:f.getAll("serving").join(", ")||(event?.target?.name==="serving"?"-":d.form||"-"),reaction:event?.target?.name==="reaction" ? f.get("reaction") : d.reaction,symptom_codes:f.getAll("symptom_codes"),quantity:f.get("quantity")?.trim()||"-",symptoms:f.get("symptoms"),suspected_name:f.get("suspected_name")});advice();persist().catch(errorMessage);};form.onchange=form.oninput;advice();
  $("#photo").onchange=e=>run(async()=>{if(!$("#photo-consent").checked){e.target.value="";throw Error("Сначала разрешите локальное хранение выбранного фото");}d.photo=await localPhoto(e.target.files[0]);await persist();announce("Фото сохранено только на устройстве");});
  form.onsubmit=e=>{e.preventDefault();run(async()=>{
-  const guide=E.reactionGuidance(d.reaction,d.symptoms);if(guide.urgent&&!confirm("Экстренная инструкция показана. Сначала вызовите помощь. Сохранить запись?"))return;
+  const guide=reactionAdvice();if(guide.urgent&&!confirm("Экстренная инструкция показана. Сначала вызовите помощь. Сохранить запись?"))return;
   const ids=actualIDs();if(d.planned&&!ids.length)throw Error("Если ребёнок не ел, отметьте отказ или пропуск в меню дня.");
   const names=d.planned?ids.map(id=>idx.get(id).name):E.split(d.name);if(!names.length)throw Error("Укажите, что ребёнок съел.");
   const unknown=names.filter(n=>E.recognizeName(lib,n).status!=="resolved");if(unknown.length&&!confirm("Есть неизвестные или неоднозначные названия. Сохранить как непроверенную запись без рекомендаций?"))return;
-  const hasReaction=d.reaction!=="Нет реакции"||guide.urgent,reaction=hasReaction?(d.reaction==="Нет реакции"?d.symptoms:d.reaction):"Нет реакции",name=names.join(", ");
+  const hasReaction=d.reaction!=="Нет реакции"||d.symptom_codes?.length||guide.urgent;
+  const reaction=hasReaction?(d.reaction==="Нет реакции"?(d.symptom_codes?.[0] || d.symptoms):d.reaction):"Нет реакции";
+  const name=names.join(", ");
   const suspect=E.recognizeName(lib,d.suspected_name||"",{foodsOnly:true});
   if(!E.isEmptyName(d.suspected_name)&&suspect.status!=="resolved"&&!confirm("Название продукта для проверки не уточнено. Сохранить без рекомендаций и уточнить позже?"))return;
   const suspected=suspect.status==="resolved"?[suspect.matches[0].id]:undefined;
   let row;
-  if(d.editID){row=s.diary.find(r=>r.id===d.editID);if(!row)throw Error("Запись не найдена");if(!E.validDate(d.day)||d.day>day())throw Error("Проверьте дату");const before=structuredClone(row);Object.assign(row,{name,day:d.day,ingredients:ids,form:d.form||"-",quantity:d.quantity||"-",reaction,comment:d.symptoms||"",status:"eaten",consumption_unknown:false,photo:d.photo||null});if(hasReaction)(suspected||ids).forEach(id=>s.decisions[id]="pending");s.changes.push({action:"edit",id:row.id,before,after:structuredClone(row),at:new Date().toISOString()});}
-  else {const moved=d.mealID&&d.day!==d.originDay,source=moved?s.menus[d.originDay]?.find(m=>m.id===d.mealID):null;const saved=E.record(lib,s,{day:d.day,mealID:moved?undefined:d.mealID,name,ids,form:d.form||"-",quantity:d.quantity||"-",reaction,comment:d.symptoms||"",suspected,photo:d.photo||null,unplanned:!d.planned,token:d.mealID||d.token});if(!saved)return;row=s.diary.at(-1);if(moved){row.source_day=d.originDay;row.source_meal_id=d.mealID;row.slot=source?.slot||"-";if(source){source.status="done";s.menus[d.originDay] ||= [];s.menus[d.originDay].push(source);}}}
-  if(suspected){suspected.forEach(id=>s.decisions[id]="pending");row.review_requested=suspected;}
+  if(d.editID){
+    row=s.diary.find(r=>r.id===d.editID);
+    if(!row)throw Error("Запись не найдена");
+    if(!E.validDate(d.day)||d.day>day())throw Error("Проверьте дату");
+    const before=structuredClone(row), candidates=suspected || ids;
+    const clinicalChanged=JSON.stringify([row.day,row.ingredients,row.reaction,row.symptom_codes||[],row.suspected||row.ingredients])!==
+      JSON.stringify([d.day,ids,reaction,d.symptom_codes||[],candidates]);
+    Object.assign(row,{name,day:d.day,ingredients:ids,form:d.form||"-",quantity:d.quantity||"-",
+      reaction,comment:d.symptoms||"",status:"eaten",consumption_unknown:false,photo:d.photo||null,
+      symptom_codes:d.symptom_codes||[]});
+    if (clinicalChanged) row.reaction_revision=(row.reaction_revision||0)+1;
+    if (hasReaction) {
+      row.suspected=candidates;
+      if (clinicalChanged) candidates.forEach(id=>s.decisions[id]="pending");
+    }
+    s.changes.push({action:"edit",id:row.id,before,after:structuredClone(row),at:new Date().toISOString()});
+  }
+  else {const moved=d.mealID&&d.day!==d.originDay,source=moved?s.menus[d.originDay]?.find(m=>m.id===d.mealID):null;const saved=E.record(lib,s,{day:d.day,mealID:moved?undefined:d.mealID,name,ids,form:d.form||"-",quantity:d.quantity||"-",reaction,symptomCodes:d.symptom_codes||[],comment:d.symptoms||"",suspected,photo:d.photo||null,unplanned:!d.planned,token:d.mealID||d.token});if(!saved)return;row=s.diary.at(-1);if(moved){row.source_day=d.originDay;row.source_meal_id=d.mealID;row.slot=source?.slot||"-";if(source){source.status="done";s.menus[d.originDay] ||= [];s.menus[d.originDay].push(source);}}}
+  if(suspected&&!hasReaction){suspected.forEach(id=>s.decisions[id]="pending");row.review_requested=suspected;}
   const unresolved=[...(hasReaction?unknown:[]),...(!E.isEmptyName(d.suspected_name)&&suspect.status!=="resolved"?[d.suspected_name]:[])];
   for(const term of new Set(unresolved)){s.unknown_reactions ||= [];s.unknown_reactions.push({term,rowID:row.id});}
   E.refreshPeriods(lib,s);const back=d.mealID?"today/"+d.originDay:"diary";s.draft=null;await persist();announce("Запись внесена в дневник");go(back);
  });};
 }
+function diaryEntry(row) {
+  const values = [...new Set([row.reaction,...(row.symptom_codes || [])])]
+    .filter(value => value && value !== "-");
+  const decisions = E.reactionReviewsForRow(s,row);
+  const oldReturns = values.some(value=>E.norm(value)!=="нет реакции")
+    ? (row.suspected?.length ? row.suspected : row.ingredients).filter(id =>
+      s.decisions[id]==="returned" && !decisions.some(decision=>decision.food_id===id))
+    : [];
+  const statuses = row.ingredients.map(id=> {
+    const progress=E.introduction(lib,s,id,row.day);
+    return `<p><strong>${cap(idx.get(id)?.name)}</strong> · ${statusText(progress)}${progress.factualDays ?
+      ` · Засчитано ${progress.count} из ${progress.total}. Дней с фактической пробой: ${progress.factualDays}.` : ""}</p>`;
+  }).join("");
+  return `<div class="card diary-entry"><small>${dateText(row.day)} · ${esc(row.slot)} · ${
+    {eaten:"Поели",offered:"Ранее отмечено; факт поедания не уточнён",skipped:"Не пробовали",refused:"Отказался"}[row.status]}</small>
+    <h3>${cap(row.name)}</h3>
+    <p><strong>Форма подачи:</strong> ${esc(row.form && row.form !== "-" ? row.form : "не указана")}</p>
+    <p><strong>Количество:</strong> ${esc(row.quantity && row.quantity !== "-" ? row.quantity : "не указано")}</p>
+    <p><strong>Отмеченные симптомы:</strong> ${esc(values.join(", ") || "не указаны")}</p>
+    ${row.comment ? `<p><strong>Комментарий:</strong> <span class="diary-comment">${esc(row.comment)}</span></p>` : ""}
+    ${row.photo ? `<p><strong>Фото:</strong></p><img class="diary-photo" src="${row.photo}" alt="Фото к записи">` : ""}
+    ${decisions.map(decision=>`<p><strong>Решение врача · ${cap(idx.get(decision.food_id)?.name)}:</strong> ${esc(E.doctorOutcomes[decision.outcome])}</p>`).join("")}
+    ${oldReturns.map(id=>button(`Уточнить решение врача · ${cap(idx.get(id)?.name)}`,`return:${id}`)).join("")}
+    ${statuses}${row.status === "eaten" ? button("Изменить", `editentry:${row.id}`) : ""}</div>`;
+}
+
+function reviewButtons(food, status) {
+  const id=food.id;
+  return ["pending","excluded","deferred"].includes(s.decisions[id])
+    ? button("Врач разрешил продолжить знакомство", `return:${id}`) +
+      (status==="review" ? button("Отложить продукт", `reviewDecision:${id}|deferred`) : "") +
+      (status!=="excluded" ? button("Исключить продукт", `reviewDecision:${id}|excluded`) : "")
+    : "";
+}
+
 function renderDiary() {
-  const k = E.known(lib, s),
-    rows = [...s.diary].sort(
-      (a, b) =>
-        a.day.localeCompare(b.day) || a.createdAt.localeCompare(b.createdAt),
-    ),
-    introducing = lib.foods.filter(
-      (f) => E.introduction(lib, s, f.id).status === "introducing",
-    ),
-    accessible = lib.foods.filter(
-      (f) => E.stage(f) <= E.months(s.profile.born, day()),
-    );
-  app.innerHTML =
-    title("Дневник и прогресс", "Маленькие открытия") +
-    `<div class="card lavender"><h2>${k.size} из 119 продуктов</h2><progress max="119" value="${k.size}"></progress><p>В знакомстве: ${introducing.length}. Возрастной ассортимент: ${accessible.filter((f) => k.has(f.id)).length} / ${accessible.length}.</p><small>Обзор разнообразия, а не оценка медицинского развития.</small><p>Текущий месячный план: ${(() => {
-      const p = E.currentPeriod(lib, s),
-        ids = (p?.initial_ids || p?.ids || []).filter(
-          (id) => !(p?.omitted || []).includes(id),
-        );
-      return ids.filter((id) => k.has(id)).length + " / " + ids.length;
-    })()} продуктов завершили знакомство.</p></div>${button("➕ Добавить продукты", "manual", "primary")}${s.draft?.type === "entry" ? '<a class="button" href="#entry">Продолжить запись</a>' : ""}<div class="row">${button("📄 Открыть PDF", "pdf:open")}${button("Сохранить PDF", "pdf:save")}${button("Поделиться PDF", "pdf:share")}</div><details><summary>Прогресс по категориям</summary>${[
-      ...new Set(lib.foods.map((f) => f.category)),
-    ]
-      .map((c) => {
-        const foods = lib.foods.filter((f) => f.category === c);
-        return `<p>${esc(c)}: ${foods.filter((f) => k.has(f.id)).length} / ${foods.length}</p>`;
-      })
-      .join("")}</details>${[
-      "introduced",
-      "introducing",
-      "not_introduced",
-      "review",
-      "excluded",
-      "deferred",
-    ]
-      .map((status) => {
-        const foods = lib.foods.filter((f) => {
-          const v = E.introduction(lib, s, f.id);
-          return status === "not_introduced"
-            ? ["not_introduced", "planned"].includes(v.status)
-            : v.status === status;
+  const date=day(), known=E.known(lib,s,date);
+  const rows=[...s.diary].sort((a,b)=>a.day.localeCompare(b.day) || (a.createdAt||"").localeCompare(b.createdAt||""));
+  const statuses = new Map(lib.foods.map(food=>[food.id,E.introduction(lib,s,food.id,date)]));
+  const introducing=[...statuses.values()].filter(progress=>progress.status==="introducing").length;
+  const period=E.currentPeriod(lib,s,date);
+  const goals=(period?.initial_ids || period?.ids || []).filter(id=>!period?.omitted?.includes(id));
+  const groupLabels={
+    introduced:"✅ Введённые", introducing:"🌱 В процессе знакомства", not_introduced:"🥕 Ещё не введённые",
+    review:"🩺 На проверку врачу", excluded:"Исключённые", deferred:"Отложенные",
+  };
+  const draft=s.ui.doctorReview, selected=idx.get(draft);
+  const review = selected ? `<div class="card" id="doctor-review">
+     <h2>Решение врача · ${cap(selected.name)}</h2>
+     <p>Выберите рекомендацию, которую вы получили на консультации.</p>
+     ${["continue","repeat","restart"].map(outcome=>button(E.doctorOutcomes[outcome],`reviewDecision:${draft}|${outcome}`,"wide")).join("")}
+     ${button("Отмена","cancelReview")}
+     </div>` : "";
+  app.innerHTML=title("Дневник и прогресс","Маленькие открытия")+
+    `<div class="card lavender"><h2>Всего введено: ${known.size} из ${lib.foods.length} продуктов</h2>
+      <p>В процессе знакомства: ${introducing}.</p>
+      <p>План на месяц: ${goals.filter(id=>known.has(id)).length} из ${goals.length} продуктов введено.</p></div>
+      ${button("➕ Добавить продукты","manual","primary")}
+      ${s.draft?.type==="entry" ? '<a class="button" href="#entry">Продолжить запись</a>' : ""}
+      <div class="pdf-actions">${button("Открыть PDF","pdf:open")}${button("Сохранить PDF","pdf:save")}${button("Поделиться PDF","pdf:share")}</div>
+      ${review}
+      ${Object.entries(groupLabels).map(([status,label])=>{
+        const foods=lib.foods.filter(food=>{
+          const progress=statuses.get(food.id);
+          return progress.status===status || (status==="not_introduced" && progress.status==="planned");
         });
-        return `<details ${status === "review" ? "open" : ""}><summary>${{ introduced: "✅ Введённые", introducing: "🌱 В процессе знакомства", not_introduced: "🥕 Ещё не введённые", review: "🩺 На проверку врачу", excluded: "Исключённые", deferred: "Отложенные" }[status]} · ${foods.length}</summary>${foods.map((f) => `<p>${cap(f.name)} ${E.allergenGroups(f).length ? "⚠️" : ""} <small>${statusText(E.introduction(lib, s, f.id))}</small>${["review", "excluded"].includes(status) ? button("Вернуть", `return:${f.id}`) + button("Исключить", `exclude:${f.id}`) : ""}</p>`).join("")}</details>`;
-      })
-      .join(
-        "",
-      )}<h2>Фактические кормления</h2>${rows.map((r) => `<div class="card"><small>${dateText(r.day)} · ${esc(r.slot)} · ${{ eaten: "Поели", offered: "Ранее отмечено; факт поедания не уточнён", skipped: "Не пробовали", refused: "Отказался" }[r.status]}</small><h3>${cap(r.name)}</h3><p>${esc(r.form)} · ${esc(r.quantity)}</p><p>${esc(r.reaction)} ${esc(r.comment || "")}</p>${r.photo ? `<img class="diary-photo" src="${r.photo}" alt="Фото к записи">` : ""}<small>${r.ingredients.map((id) => `${cap(idx.get(id)?.name)}: ${statusText(E.introduction(lib, s, id, r.day))}`).join(" · ")}</small>${r.status === "eaten" ? button("Изменить", `editentry:${r.id}`) : ""}</div>`).join("") || "<p>Пока нет записей.</p>"}<a class="button" href="#reactions">Памятка по реакциям</a>`;
+        return `<details ${status==="review" ? "open" : ""}><summary>${label} · ${foods.length}</summary>${
+          foods.map(food=> {
+            const progress=statuses.get(food.id);
+            return `<div class="diary-status"><p>${cap(food.name)} ${E.allergenGroups(food).length ? "⚠️" : ""} <small>${statusText(progress)}</small></p>
+              ${status==="review" && progress.factualDays ? `<p>Проба состоялась. Засчитано ${progress.count} из ${progress.total} дней.</p>` : ""}
+              ${reviewButtons(food,status)}</div>`;
+          }).join("")}</details>`;
+      }).join("")}
+      <h2>Фактические кормления</h2>${rows.map(diaryEntry).join("") || "<p>Пока нет записей.</p>"}<a class="button" href="#reactions">Памятка по реакциям</a>`;
 }
 
 function renderPreparation() {
@@ -1695,14 +1750,9 @@ app.addEventListener("click", (e) => {
         ...row,
         day: row.day,
         editID: row.id,
-        reaction: ["Нет реакции", "Сыпь", "Рвота", "Изменение стула"].includes(
-          row.reaction,
-        )
-          ? row.reaction
-          : "Другое",
-        extra_comment: row.reaction === "Нет реакции" ? "" : row.comment || "",
-        symptoms:
-          row.reaction === "Нет реакции" ? row.comment || "" : row.reaction,
+        reaction: row.reaction || "Нет реакции",
+        symptoms: row.comment || "",
+        suspected_name: row.suspected?.length === 1 ? idx.get(row.suspected[0])?.name || "" : "",
       };
       await persist();
       go("entry");
@@ -1712,19 +1762,20 @@ app.addEventListener("click", (e) => {
       await showPDF(lib, s, value || "save");
       return;
     }
-    if (["return", "exclude"].includes(action)) {
-      if (
-        !confirm(
-          action === "return"
-            ? "После консультации с врачом вернуть этот продукт в будущие меню? История реакции сохранится."
-            : "Исключить продукт и блюда с ним?",
-        )
-      )
-        return;
-      E.decide(s, [value], action === "return" ? "returned" : "excluded");
-      E.refreshPeriods(lib, s);
+    if (action === "return" || action === "cancelReview") {
+      if (action === "return") s.ui.doctorReview = value;
+      else delete s.ui.doctorReview;
+      renderDiary();
+      $("#doctor-review")?.scrollIntoView({block:"start"});
+      return;
+    }
+    if (action === "reviewDecision") {
+      const [id,outcome]=value.split("|");
+      E.reviewIntroduction(lib,s,id,outcome,day());
+      delete s.ui.doctorReview;
       await persist();
       renderDiary();
+      announce("Решение сохранено. Меню обновлено.");
       return;
     }
     if (action === "accept") {

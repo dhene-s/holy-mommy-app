@@ -1,4 +1,5 @@
-import { known, months, today, NOTICE } from "./engine.js";
+
+import { doctorOutcomes, reactionReviewsForRow, introduction, known, months, today, NOTICE } from "./engine.js";
 export async function makePDF(lib, s) {
   const { PDFDocument, rgb } = globalThis.PDFLib;
   const doc = await PDFDocument.create();
@@ -73,7 +74,11 @@ export async function makePDF(lib, s) {
         " | Фактически съели: " +
         (["eaten", "offered"].includes(r.status) ? r.quantity || "-" : "-"),
     );
-    line("Реакция: " + (r.reaction || "-"));
+    line("Отмеченные симптомы: " + ([...new Set([r.reaction,...(r.symptom_codes || [])])].filter(Boolean).join(", ") || "-"));
+    for (const decision of reactionReviewsForRow(s,r)) {
+      const food = lib.foods.find(item=>item.id===decision.food_id);
+      line(`Решение врача (${decision.day}, ${food?.name || "продукт"}): ${doctorOutcomes[decision.outcome]}`);
+    }
     if (r.comment) line("Комментарий: " + r.comment);
     line("");
   }
@@ -85,17 +90,14 @@ export async function makePDF(lib, s) {
       .map((f) => f.name)
       .join(", ") || "-",
   );
+  const statuses = lib.foods.map(food=>[food.name,introduction(lib,s,food.id).status]);
   for (const [status, title] of [
-    ["pending", "На проверку врачу"],
+    ["review", "На проверку врачу"],
     ["excluded", "Исключены"],
+    ["deferred", "Отложены"],
   ]) {
     line(title, 12);
-    line(
-      Object.entries(s.decisions)
-        .filter(([, v]) => v === status)
-        .map(([id]) => lib.foods.find((f) => f.id === id)?.name || id)
-        .join(", ") || "-",
-    );
+    line(statuses.filter(([, value])=>value===status).map(([name])=>name).join(", ") || "-");
   }
   return new Blob([await doc.save()], { type: "application/pdf" });
 }
@@ -132,7 +134,7 @@ export async function showPDF(lib, s, action) {
 export async function localPhoto(file) {
   if (file.size > 12000000 || !/^image\/(jpeg|png|webp)$/.test(file.type))
     throw Error("Выберите фото JPEG, PNG или WebP размером до 12 МБ");
-  const bitmap = await createImageBitmap(file);
+  const bitmap = await createImageBitmap(file, {imageOrientation:"from-image"});
   const scale = Math.min(1, 1200 / Math.max(bitmap.width, bitmap.height));
   const canvas = document.createElement("canvas");
   canvas.width = Math.round(bitmap.width * scale);

@@ -529,3 +529,23 @@ nav {
   border-radius: 12px;
   padding: 10px 12px;
 }
+
+.pdf-actions {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: .4rem;
+  margin-block: .75rem;
+}
+.pdf-actions button {
+  min-width: 0;
+  min-height: 48px;
+  padding-inline: .2rem;
+  font-size: .82rem;
+  white-space: normal;
+  overflow-wrap: normal;
+  word-break: normal;
+  hyphens: none;
+}
+.diary-status { margin-block: .65rem; }
+.diary-comment { white-space: pre-wrap; }
+#doctor-review { scroll-margin-top: 6rem; }
