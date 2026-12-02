@@ -318,51 +318,74 @@ export function earlyStartRequired(profile, day) {
   const age = months(profile?.born, day);
   return age >= POLICY.readiness.minimum_months && age < POLICY.readiness.standard_months;
 }
+export function feedingAccess(profile, day) {
+  const age = months(profile?.born, day);
+  const { minimum_months, maximum_months, early_requires_doctor } = POLICY.readiness;
+  if (!profile?.consent || !profile.active) return "profile";
+  if (age < minimum_months) return "preparation";
+  if (age > maximum_months) return "outside";
+  if (early_requires_doctor && earlyStartRequired(profile, day) &&
+      profile.early_doctor_confirmed !== true) return "agreement";
+  return profile.ready === true ? "ready" : "readiness";
+}
+
 export function confirmEarlyStart(lib, s, answer, date = today(s.profile?.zone)) {
   if (typeof answer !== "boolean" || !s.profile?.consent || !earlyStartRequired(s.profile, date))
     throw Error("Подтверждение доступно для профиля ребёнка 4–5 месяцев.");
-  s.profile.early_doctor_confirmed = answer;
-  if (s.ui.settingsDraft) s.ui.settingsDraft.early = answer ? "yes" : "no";
-  s.changes.push({ action: "early_start_answer", answer, at: new Date().toISOString() });
-  if (answer || !POLICY.readiness.early_requires_doctor) {
-    // A formerly blocked/empty plan must be offered for agreement, not remain accepted and empty.
-    for (const p of s.periods)
-      if ((p.anchor_pending || addDays(p.start, 30) > date) && !p.ids.length) p.accepted = false;
-    refreshPeriods(lib, s, date);
-    const period = currentPeriod(lib, s, date);
-    if (period && !period.initial_ids?.length) period.initial_ids = [...period.ids];
-    return period;
+  if (s.profile.early_doctor_confirmed !== answer) {
+    s.profile.early_doctor_confirmed = answer;
+    s.changes.push({ action: "early_start_answer", answer, at: new Date().toISOString() });
   }
+  if (s.ui.settingsDraft) s.ui.settingsDraft.early = answer ? "yes" : "no";
+  if (answer) return openEarlyPlan(lib, s, date);
+
   for (const [day, menu] of Object.entries(s.menus))
-    if (day >= date) s.menus[day] = menu.filter((m) => m.status !== "pending");
+    if (day >= date) s.menus[day] = menu.filter(m => m.status !== "pending");
   return null;
 }
-export function ready(p, day) {
-  const age = months(p?.born, day);
-  return Boolean(
-    p?.consent &&
-      p.active &&
-      p.ready &&
-      age >= POLICY.readiness.minimum_months &&
-      age <= POLICY.readiness.maximum_months &&
-      (!POLICY.readiness.early_requires_doctor || age >= POLICY.readiness.standard_months || p.early_doctor_confirmed === true),
-  );
+
+export function openEarlyPlan(lib, s, date) {
+  if (!earlyStartRequired(s.profile, date) || !ready(s.profile, date)) return null;
+  const period = currentPeriod(lib, s, date);
+  const familiar = known(lib, s, date);
+  const hasFamiliarMeal = lib.foods.some(food => familiar.has(food.id) && foodOK(lib, s, food.id, date));
+  if (period && !period.ids.length) {
+    const approved = [...(period.initial_ids || [])];
+    if (approved.length) {
+      // Restore only the originally selected goals after a blocked legacy projection.
+      const end = addDays(period.anchor_pending ? date : period.start, 29);
+      period.ids = approved.filter(id => !familiar.has(id) && foodOK(lib, s, id, end, true));
+    } else if (!period.accepted || !hasFamiliarMeal) {
+      period.accepted = false;
+      refreshPeriods(lib, s, date);
+    }
+  }
+  if (period && (period.ids.length || hasFamiliarMeal)) {
+    period.accepted = true;
+    if (!period.initial_ids?.length) period.initial_ids = [...period.ids];
+    getMenu(lib, s, date);
+  }
+  return period;
+}
+
+export function ready(profile, day) {
+  return feedingAccess(profile, day) === "ready";
 }
 export function reason(lib, s, day) {
   const p = s.profile;
-  if (!p?.consent)
+  const access = feedingAccess(p, day);
+  if (access === "profile")
     return "Заполните анкету, чтобы сохранить персональный план.";
-  const age = months(p.born, day);
-  if (age < 4)
+  if (access === "preparation")
     return "До 4 полных месяцев прикорм не планируется. Пока можно подготовиться.";
-  if (age > 24) return "Эта библиотека рассчитана на возраст до 24 месяцев.";
+  if (access === "outside") return "Эта библиотека рассчитана на возраст до 24 месяцев.";
   if (p.risk === "yes")
     return "В профиле указаны медицинские ограничения. Универсальный план новых продуктов не формируется; рекомендация о раннем старте их не отменяет.";
   if (blocked(lib, s).has("__unresolved__"))
     return "Уточните продукт: " + profileNameIssues(lib,p,s).filter(i=>i.blocking).map(i=>`«${i.term}»`).join(", ") + ". Его нельзя безопасно учесть автоматически.";
-  if (!p.ready)
+  if (access === "readiness")
     return "Готовность пока не подтверждена. Обсудите начало с педиатром.";
-  if (POLICY.readiness.early_requires_doctor && age < 6 && !p.early_doctor_confirmed)
+  if (access === "agreement")
     return "В 4–5 месяцев нужно подтвердить согласование раннего начала с педиатром.";
 
   if (p.risk === "unknown" || p.risk == null)
@@ -395,7 +418,9 @@ export function foodOK(
       age >= POLICY.early_age.minimum_months &&
       f[POLICY.early_age.source_permission_field] === true &&
       f.min_age != null &&
-      (age >= f.min_age || f.min_age === POLICY.early_age.overridable_source_minimum);
+      (age >= f.min_age ||
+        (f.min_age === POLICY.early_age.overridable_source_minimum &&
+          stage(f) <= POLICY.readiness.standard_months));
   if (age < POLICY.readiness.standard_months && !early) return false;
   const dairy =
     ingredient &&
@@ -766,7 +791,9 @@ function projectPeriod(lib, s, period, from) {
   period.initial_ids ||= [...ids];
 }
 function ensurePeriod(lib, s, period, from) {
-  if (projections.has(s) || period.planning_version === PLANNER_VERSION) return;
+  const planningDay = period.start > from ? period.start : from;
+  if (projections.has(s) || period.planning_version === PLANNER_VERSION ||
+      !ready(s.profile, planningDay)) return;
   const before = structuredClone(period);
   period.legacy_plans ||= [];
   period.legacy_plans.push({ ids: before.ids, initial_ids: before.initial_ids,
@@ -784,7 +811,15 @@ function ensurePeriod(lib, s, period, from) {
   for (const [date, menu] of Object.entries(s.menus))
     if (date >= from) s.menus[date] = menu.filter((m) => m.status !== "pending");
 }
+function recoverEarlyAgreement(s) {
+  if (s.profile && s.profile.early_doctor_confirmed == null) {
+    const recorded = s.changes?.filter(change =>
+      change?.action === "early_start_answer" && typeof change.answer === "boolean").at(-1);
+    if (recorded) s.profile.early_doctor_confirmed = recorded.answer;
+  }
+}
 export function upgradePlanning(lib, s, from = today(s.profile?.zone)) {
+  recoverEarlyAgreement(s);
   if (s.diary.length && !Object.hasOwn(s, "methodology_v25_from"))
     s.methodology_v25_from = from;
   for (const p of s.periods)
@@ -792,6 +827,7 @@ export function upgradePlanning(lib, s, from = today(s.profile?.zone)) {
   return s;
 }
 export function refreshPeriods(lib, s, from = today(s.profile?.zone)) {
+  if (!ready(s.profile, from)) return;
   for (const p of s.periods) {
     if (addDays(p.start, 30) <= from && !p.anchor_pending) continue;
     const date = p.start > from ? p.start : from,

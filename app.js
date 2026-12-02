@@ -308,7 +308,9 @@ function renderQuestion() {
     ],
   ];
   if (E.earlyStartRequired(a, day())) qs.push([
-    "early_info", "Раннее начало", `<p class="notice">${esc(POLICY.readiness.early_advice)}</p><label><input type="checkbox" name="early_doctor_confirmed" ${a.early_doctor_confirmed ? "checked" : ""}>Ранний старт согласован с педиатром</label>`
+    "early_info", "Раннее начало", `<p class="notice">${esc(POLICY.readiness.early_advice)}</p>` +
+      select(earlyAgreementQuestion, "early_doctor_confirmed",
+        [["no", "Пока нет"], ["yes", "Да"]], a.early_doctor_confirmed === true ? "yes" : "no")
   ]);
   qs.push([
     "started",
@@ -445,7 +447,7 @@ function renderQuestion() {
       a.ready = f.get("ready") === "yes";
       a.readiness_answer = a.ready ? "yes" : "no";
     }
-    if (key === "early_info") a.early_doctor_confirmed = f.has("early_doctor_confirmed");
+    if (key === "early_info") a.early_doctor_confirmed = f.get("early_doctor_confirmed") === "yes";
     if (key === "started") {
       a.started = f.get("started") === "yes";
       if (!a.started) {
@@ -513,9 +515,12 @@ function renderQuestion() {
         }
         s.draft = null;
         onboarding = null;
-        E.createPeriod(lib, s);
+        const date = day();
+        const access = E.feedingAccess(s.profile, date);
+        if (E.earlyStartRequired(s.profile, date)) E.openEarlyPlan(lib, s, date);
+        else E.createPeriod(lib, s, date);
         await persist();
-        go(E.months(s.profile.born, day()) < 4 ? "preparation" : "plan");
+        go(["preparation", "agreement"].includes(access) ? "preparation" : "plan");
         return;
       }
       step++;
@@ -802,6 +807,16 @@ function hasFamiliarMenu(date) {
   const known = E.known(lib, s, date);
   return lib.foods.some((food) => known.has(food.id) && E.foodOK(lib, s, food.id, date));
 }
+const earlyAgreementQuestion = "Вы согласовали начало прикорма с педиатром?";
+
+function earlyStartActions(date) {
+  if (date !== day() || !E.earlyStartRequired(s.profile, date)) return "";
+  const access = E.feedingAccess(s.profile, date);
+  if (access === "agreement") return `<section class="card"><h2>${earlyAgreementQuestion}</h2><div class="row">${button("Да, согласовано", "earlyAgreement:yes", "primary")}${button("Пока нет", "earlyAgreement:no")}</div></section>`;
+  if (access === "readiness") return `<section class="card"><h2>Есть ли признаки готовности к прикорму?</h2><p>Ребёнок удерживает голову и корпус вертикально с поддержкой, координирует движения рук, глаз и рта и может проглатывать пищу.</p>${button("Подтверждаю готовность", "earlyReady", "primary")}</section>`;
+  return "";
+}
+
 function earlyStartNotice(date) {
   return E.earlyStartRequired(s.profile, date) ? `<p class="notice">${esc(POLICY.readiness.early_advice)}</p>` : "";
 }
@@ -900,6 +915,7 @@ async function renderToday(selected) {
     ${medicalRisk && (menu.length || needsPlan || date > today) ? `<p class="notice warning">${esc(reason)}</p>` : ""}
     <div class="today-meals">
       ${mealCards}
+      ${isToday ? earlyStartActions(date) : ""}
       ${needsPlan ? '<a class="button primary" href="#plan">Согласовать предварительный план</a>' : ""}
     </div>
     <details class="notice today-guidance">
@@ -1013,7 +1029,7 @@ async function renderPlan(selected) {
   const k = E.known(lib, s, date),
     ids = (p?.ids || []).filter((id) => !k.has(id));
   app.innerHTML =
-    title("План на 30 дней", "Ваш ближайший месяц") + nameIssueNotice() +
+    title("План на 30 дней", "Ваш ближайший месяц") + nameIssueNotice() + earlyStartActions(date) +
     (p && (ids.length || hasFamiliarMenu(date))
       ? `${earlyStartNotice(date)}<p>${p.anchor_pending ? "Первый месяц: календарь начнётся после первого кормления" : dateText(p.start) + " — " + dateText(E.addDays(p.start, 29))}</p><p>Список рассчитан по прогнозу знакомств на 30 дней: два дня фактического употребления для обычного продукта и три для основного аллергена. Пропуски и реакции изменят прогноз. Согласуйте только новые продукты. Очередь — приоритет, а не обязательное число продуктов в неделю. Блюда подбираются автоматически; незавершённые знакомства переносятся.</p>${!p.accepted && p.legacy_plans?.length ? "<p class=\"notice\">Старый список пересчитан по вместимости календаря. Дневник и завершённые кормления сохранены; согласуйте исправленный план.</p>" : ""}${ids.length ? grouped(ids) : "<p>Новых продуктов нет. Продолжим меню из знакомых продуктов.</p>"}<div class="row">${button(p.accepted ? "✓ План принят" : "Согласовать план", `accept:${p.start}`, "primary")}${button(s.draft?.type === "replace" ? "Продолжить замены" : "Заменить продукты", `edit:${p.start}`)}</div><a class="button" href="#shopping/${p.start}">🛒 Список покупок</a>`
       : `<p>${esc(E.reason(lib, s, date))}</p>${earlyStartNotice(date)}<a class="button" href="#settings">Проверить профиль</a><a class="button" href="#preparation">Подготовка</a>`);
@@ -1270,6 +1286,7 @@ function renderSettings() {
         if (f.get("food_skill") !== "puree" && !f.has("skills_confirmed"))
           throw Error("Подтвердите навыки выбранной текстуры");
         const p = s.profile;
+        const wasReady = E.ready(p, day());
         Object.assign(p, {
           name: f.get("profile_name").trim(),
           born: f.get("profile_born"),
@@ -1286,7 +1303,7 @@ function renderSettings() {
           notifications_requested: f.get("notifications") === "yes",
           time: f.get("time"),
           evening_time: f.get("evening_time"),
-          early_doctor_confirmed: f.has("early_doctor_confirmed"),
+          early_doctor_confirmed: f.has("early_doctor_confirmed") ? true : p.early_doctor_confirmed === true ? false : p.early_doctor_confirmed,
           doctor_consultation_date: s.profile.doctor_consultation_date || null,
           doctor_plan_note: s.profile.doctor_plan_note || null,
           doctor_foods: s.profile.doctor_foods || [],
@@ -1295,7 +1312,8 @@ function renderSettings() {
           allergen_doctor_confirmed: f.has("allergen_doctor_confirmed"),
           doctor_allergen_foods: resolved.map((r) => r[0].id),
         });
-        E.reconcileProfile(lib, s);
+        if (!wasReady && E.earlyStartRequired(p, day()) && E.ready(p, day())) E.openEarlyPlan(lib, s, day());
+        else E.reconcileProfile(lib, s);
         delete s.ui.settingsDraft;
         await persist();
         announce("Настройки сохранены");
@@ -1438,6 +1456,22 @@ app.addEventListener("click", (e) => {
   run(async () => {
     const [action, ...parts] = el.dataset.action.split(":"),
       value = parts.join(":");
+    if (action === "earlyAgreement" || action === "earlyReady") {
+      const date = day();
+      const access = E.feedingAccess(s.profile, date);
+      if (action === "earlyAgreement" && access === "agreement") {
+        E.confirmEarlyStart(lib, s, value === "yes", date);
+      } else if (action === "earlyReady" && access === "readiness" &&
+          E.earlyStartRequired(s.profile, date)) {
+        s.profile.ready = true;
+        s.profile.readiness_answer = "yes";
+        E.openEarlyPlan(lib, s, date);
+      } else return;
+      await persist();
+      if (value === "no") go("preparation");
+      else await render();
+      return;
+    }
     if (action === "begin") {
       go("onboarding");
       return;
