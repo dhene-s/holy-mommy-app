@@ -138,7 +138,7 @@ export function profileNameIssues(lib, profile, state=null) {
 }
 export function reconcileProfile(lib,s,date=today(s.profile?.zone)) {
  const approvals=new Map();
- for(const p of s.periods)if(!p.ids.length&&(p.anchor_pending||periodEnd(s, p)>date)){
+ for(const p of s.periods)if(!p.month_plan&&!p.ids.length&&(p.anchor_pending||periodEnd(s, p)>date)){
    if(p.accepted)approvals.set(p,new Set(p.initial_ids||[]));p.accepted=false;
  }
  refreshPeriods(lib,s,date);
@@ -346,6 +346,7 @@ export function introduction(lib, s, id, asOf = today(s.profile?.zone)) {
       (r) =>
         r.day <= asOf && r.status === "refused" && r.ingredients.includes(id),
     )
+    .sort((a,b) => a.day.localeCompare(b.day))
     .at(-1);
   if (refused && addDays(refused.day, TUNING.refusal_retry_days) > asOf)
     return {
@@ -464,7 +465,7 @@ export function openEarlyPlan(lib, s, date) {
       // Restore only the originally selected goals after a blocked legacy projection.
       const end = addDays(periodEnd(s, period, period.anchor_pending ? date : period.start), -1);
       period.ids = approved.filter(id => !familiar.has(id) && foodOK(lib, s, id, end, true));
-    } else if (!period.accepted || !hasFamiliarMeal) {
+    } else if (!period.month_plan && (!period.accepted || !hasFamiliarMeal)) {
       period.accepted = false;
       refreshPeriods(lib, s, date);
     }
@@ -503,6 +504,7 @@ export function reason(lib, s, day) {
   return "С учётом ограничений безопасных вариантов пока нет. Нужна консультация педиатра; ограничения не отключаются.";
 }
 export function foodOK(lib, s, key, day, ingredient = false, allowNextStage = false) {
+  if (s.periods?.some(p => p.excluded_ids?.includes(key) && day >= p.start && day < periodEnd(s,p))) return false;
   const cache = forecastMemo(s)?.foods;
   if (!cache) return evaluateFood(lib,s,key,day,ingredient,allowNextStage);
   const stamp = `${day}|${key}|${ingredient}|${allowNextStage}`;
@@ -584,6 +586,7 @@ function introductionWithoutRecursion(s, id, day) {
       (r) =>
         r.day <= day && r.status === "refused" && r.ingredients.includes(id),
     )
+    .sort((a,b) => a.day.localeCompare(b.day))
     .at(-1);
   return r && addDays(r.day, TUNING.refusal_retry_days) > day
     ? "deferred"
@@ -852,6 +855,46 @@ function componentSnapshot(lib, parts) {
     ingredient_ids: ids,
   };
 }
+// A viewed forecast is disposable. Persist only the goals selected by the family.
+export function saveMonth(lib, s, start, ids, now = today(s.profile.zone)) {
+  const anchor = feedingAnchor(s, now);
+  const index = feedingMonth(anchor, start);
+  const existing = s.periods.find(p => p.start === start);
+  if (!validDate(start) || start >= addMonths(s.profile.born,24) ||
+      (!existing?.anchor_pending && (start !== addMonths(anchor,index) || addMonths(anchor,index+1) <= now)) ||
+      !ready(s.profile, start > now ? start : now))
+    throw Error("Проверьте даты и готовность к прикорму.");
+  const end = addDays([addMonths(anchor,index+1),addMonths(s.profile.born,24)].sort()[0],-1);
+  const goals = [...new Set(ids)].filter(id => planFoodOK(lib,s,id,end,true));
+  const period = existing || {start, ids:[], accepted:false, revision:0, anchor_pending:false};
+  if (!existing) {
+    s.periods.push(period);
+    s.periods.sort((a,b)=>a.start.localeCompare(b.start));
+  }
+  if (!existing || (start > now && !period.month_plan)) {
+    period.ids = goals;
+    period.initial_ids = [...goals];
+  }
+  period.month_plan = true;
+  period.planning_version = PLANNER_VERSION;
+  if (start > now) {
+    period.month_index = index;
+    // Force a projection against real history when this period begins.
+    period.projected_from = now;
+  }
+  return period;
+}
+
+function alignSavedMonths(s, anchor) {
+  for (const p of s.periods) {
+    if (!Number.isInteger(p.month_index)) continue;
+    const start = addMonths(anchor,p.month_index);
+    if (s.draft?.type === "replace" && s.draft.start === p.start) s.draft.start = start;
+    p.start = start;
+    p.anchor_pending = false;
+  }
+}
+
 export function createPeriod(lib, s, start = today(s.profile?.zone)) {
   if (!ready(s.profile, start)) return null;
   const requested = start;
@@ -893,6 +936,7 @@ export function createPeriod(lib, s, start = today(s.profile?.zone)) {
     anchor_pending: !s.profile.started && !s.profile.feeding_started_on,
   };
   s.periods.push(period);
+  s.periods.sort((a,b)=>a.start.localeCompare(b.start));
   if (!projections.has(s)) {
     projectPeriod(lib, s, period, requested);
     period.initial_ids = [...period.ids];
@@ -961,9 +1005,19 @@ function recoverEarlyAgreement(s) {
   }
 }
 export function upgradePlanning(lib, s, from = today(s.profile?.zone)) {
+  let repaired = false;
+  for (const row of s.diary) {
+    if (row.source_meal_id || row.source_day ||
+        (/^\d{4}-\d{2}-\d{2}:/.test(row.token) && row.token !== row.day + ":" + row.slot)) {
+      detachMeal(row);
+      repaired = true;
+    }
+  }
   migrateCalendar(s);
+  if (s.profile) alignSavedMonths(s,feedingAnchor(s,from));
   recoverEarlyAgreement(s);
   recoverReactionReviews(lib, s);
+  if (repaired) reconcileDiary(lib, s, from);
   if (s.diary.length && !Object.hasOwn(s, "methodology_v25_from"))
     s.methodology_v25_from = from;
   for (const p of s.periods)
@@ -974,6 +1028,9 @@ export function refreshPeriods(lib, s, from = today(s.profile?.zone)) {
   if (!ready(s.profile, from)) return;
   for (const p of s.periods) {
     if (periodEnd(s, p) <= from && !p.anchor_pending) continue;
+    // Future months are projected sequentially by advanceForecast. Re-projecting
+    // them from today in isolation would ignore all intervening introductions.
+    if (p.month_plan && p.start > from) continue;
     const date = p.start > from ? p.start : from,
       end = addDays(periodEnd(s, p), -1),
       k = known(lib, s, date),
@@ -1087,7 +1144,8 @@ export function nextIntroduction(lib, s, p, day) {
         introduction(lib, s, a.id, day).count,
     );
   if (active.length) return [active[0]];
-  return offerable.slice(0, 1);
+  const preferred = offerable.find(food => p.replacement_ids?.includes(food.id));
+  return preferred ? [preferred] : offerable.slice(0, 1);
 }
 function introductionSteps(lib, s, day, ids, familiar) {
   return ids.filter(id => !familiar.has(id)).map(id => {
@@ -1103,22 +1161,26 @@ function snapshotItem(lib, item, extra = []) {
 export function getMenu(lib, s, day = today(s.profile?.zone)) {
   const p = currentPeriod(lib, s, day);
   if (!p || !p.accepted) return [];
-  const completed = (s.menus[day] || []).filter((m) => m.status !== "pending");
+  // Cached cards are projections. Only a dated diary entry can complete a slot.
+  const completed = [];
+  for (const row of s.diary) {
+    if (row.day !== day || !row.slot || row.slot === "-" || row.consumption_unknown) continue;
+    const id = day + ":" + row.slot;
+    if (completed.some(m => m.id === id)) continue;
+    const saved = s.menus[day]?.find(m => m.id === id && m.entryID === row.id);
+    if (saved && saved.status !== "pending") {
+      completed.push(saved);
+      continue;
+    }
+    completed.push({
+      id, entryID: row.id, slot: row.slot, key: row.dish_id || "",
+      name: row.dish || row.name,
+      snapshot: row.snapshot || { name: row.name, category: "Дневник" },
+      ingredients: row.ingredients, newIDs: row.newIDs || [],
+      status: actuallyAte(row) ? "done" : row.status,
+    });
+  }
   if (!ready(s.profile, day)) return completed;
-  for (const row of s.diary.filter(
-    (r) => (r.day === day && r.slot !== "-" && r.token === `${day}:${r.slot}`) || r.source_day === day && r.source_meal_id,
-  ))
-    if (!completed.some((m) => m.id === (row.source_meal_id || row.token)))
-      completed.push({
-        id: row.source_meal_id || row.token,
-        slot: row.slot,
-        key: row.dish_id || "",
-        name: row.name,
-        snapshot: row.snapshot || { name: row.name, category: "Дневник" },
-        ingredients: row.ingredients,
-        newIDs: row.newIDs || [],
-        status: row.status === "eaten" ? "done" : row.status,
-      });
   const k = known(lib, s, day),
     before = known(lib, s, addDays(day, -1)),
     experience = feedingExperience(s.profile, day),
@@ -1127,7 +1189,7 @@ export function getMenu(lib, s, day = today(s.profile?.zone)) {
     used = new Set(completed.map((m) => m.key));
   for (const old of completed)
     if (!daySlots.includes(old.slot)) {
-      const free = daySlots.findIndex(
+      const free = s.diary.some(r => r.id === old.entryID && r.unplanned) ? -1 : daySlots.findIndex(
         (slot) => !completed.some((m) => m.slot === slot),
       );
       if (free >= 0) daySlots[free] = old.slot;
@@ -1403,6 +1465,55 @@ export function emergency(text) {
     /многократн|повторн|несколько раз/i.test(text) && /ухудш/i.test(text);
   return critical.test(text) || repeatedVomitingWithDeterioration;
 }
+export function detachMeal(row) {
+  delete row.source_day;
+  delete row.source_meal_id;
+  row.token = crypto.randomUUID();
+}
+
+export function reconcileDiary(lib, s, now = today(s.profile.zone)) {
+  const dates = [...new Set(s.diary.filter(actuallyAte).map(r => r.day))].sort();
+  const p = s.profile;
+  p.actual_feeding_days = dates.length;
+  p.calendar_started_on = dates[0] || null;
+  if (dates.length && !p.started && !p.feeding_started_on && !p.start_date_uncertain_legacy) {
+    p.started = p.started_in_app = p.start_date_known = true;
+    p.feeding_started_on = dates[0];
+    for (const period of s.periods) {
+      if (!period.anchor_pending) continue;
+      period.start = dates[0];
+      period.anchor_pending = false;
+    }
+  }
+  if (p.started_in_app && p.feeding_started_on !== dates[0]) {
+    const anchor = dates[0] || now;
+    const previous = p.feeding_started_on;
+    for (const period of s.periods) {
+      period.start = addMonths(anchor, feedingMonth(previous, period.start));
+      period.anchor_pending = !dates.length;
+    }
+    p.feeding_started_on = dates[0] || null;
+    p.started = p.start_date_known = p.started_in_app = Boolean(dates.length);
+  }
+  alignSavedMonths(s,feedingAnchor(s,now));
+  s.menus = {};
+  refreshPeriods(lib, s, now);
+}
+
+export function deleteEntry(lib, s, id, now = today(s.profile.zone)) {
+  const index = s.diary.findIndex(r => r.id === id);
+  if (index < 0) throw Error("Запись не найдена");
+  recoverReactionReviews(lib, s);
+  const [row] = s.diary.splice(index, 1);
+  const change = {action:"delete", id, at:new Date().toISOString()};
+  if (!noReaction(row)) {
+    const {day, ingredients, suspected, reaction, symptom_codes, reaction_revision} = row;
+    change.history = {day, ingredients, suspected, reaction, symptom_codes, reaction_revision};
+  }
+  s.changes.push(change);
+  reconcileDiary(lib, s, now);
+}
+
 export function record(
   lib,
   s,
@@ -1467,11 +1578,13 @@ export function record(
     s.methodology_v25_from = null;
   s.diary.push(row);
   if (meal) {
+    meal.entryID = row.id;
     meal.status = skip ? "skipped" : refused ? "refused" : "done";
     if(unplanned){meal.name=row.name;meal.ingredients=[...actual];meal.newIDs=[...row.newIDs];meal.key=row.dish_id||"";meal.snapshot={name:row.name,category:"Фактически съели",ingredient_ids:[...actual]};}
   }
   if (row.status === "eaten") {
     const p = s.profile;
+    const firstIntake = !p.started || !p.calendar_started_on;
     p.calendar_started_on ||= day;
     if (!p.feeding_started_on && !p.started && !p.start_date_uncertain_legacy) {
       p.feeding_started_on = day;
@@ -1489,9 +1602,11 @@ export function record(
         period.start = day;
         period.anchor_pending = false;
       }
+    if (firstIntake) alignSavedMonths(s,feedingAnchor(s,day));
     if (!noReaction(row)) {
       row.suspected = suspected?.length ? suspected : actual;
-      row.suspected.forEach((id) => (s.decisions[id] = "pending"));
+      for (const id of row.suspected)
+        if (!["excluded","deferred"].includes(s.decisions[id])) s.decisions[id] = "pending";
       s.changes.push({
         at: row.createdAt,
         action: "reaction",
@@ -1674,6 +1789,7 @@ export function validateBackup(data, lib) {
         (r.photo != null &&
           (!/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(r.photo) ||
             r.photo.length > 3000000)) ||
+        [r.dish, r.preparation].some(value => value != null && typeof value !== "string") ||
         !validDate(r.day) ||
         !["offered", "eaten", "skipped", "refused"].includes(r.status) ||
         !Array.isArray(r.ingredients) ||
@@ -1699,6 +1815,9 @@ export function validateBackup(data, lib) {
         !validDate(p.start) ||
         !Number.isInteger(p.revision) ||
         p.revision < 0 ||
+        (p.month_index != null && (!Number.isInteger(p.month_index) || p.month_index < 1 || p.month_index > 24)) ||
+        [p.initial_ids,p.replacement_ids,p.excluded_ids].some(list => list != null &&
+          (!Array.isArray(list) || list.some(id => !index.has(id)))) ||
         (p.omitted != null &&
           (!Array.isArray(p.omitted) ||
             p.omitted.some((id) => !index.has(id)))) ||
@@ -1742,7 +1861,10 @@ export function validateBackup(data, lib) {
       throw Error("Некорректный черновик записи");
     if (
       d.type === "replace" &&
-      (!s.periods.some((p) => p.start === d.start) ||
+      (!validDate(d.start) ||
+        (!s.periods.some(p => p.start === d.start) && !Array.isArray(d.goals)) ||
+        [d.goals,d.exclusions,d.menuFoods].some(list => list != null && (!Array.isArray(list) ||
+          list.some(id => !index.has(id)))) ||
         d.proposals?.some(
           (pair) =>
             !Array.isArray(pair) ||
@@ -1812,7 +1934,7 @@ export function reminders(
   const p = s.periods.find(
     (p) => !p.anchor_pending && p.start <= date && periodEnd(s, p) > date,
   );
-  if (p && date >= addDays(periodEnd(s, p), -7))
+  if (p && periodEnd(s,p)<addMonths(s.profile.born,24) && date >= addDays(periodEnd(s, p), -7) && !s.periods.some(next=>next.start===periodEnd(s,p) && next.accepted))
     result.push({
       kind: "next_month",
       text: "Пора согласовать меню прикорма на следующий месяц",
@@ -1863,7 +1985,14 @@ export function advanceForecast(lib, session, end, size = 5) {
   for (let i = 0; i < limit; i++) {
     const date = session.next;
     const period = currentPeriod(lib, state, date);
-    if (period) period.accepted = true;
+    if (period) {
+      if (period.start === date && period.month_plan) {
+        const started = lib.foods.filter(f => introduction(lib,state,f.id,date).status === "introducing");
+        period.ids = [...new Set([...period.ids, ...period.initial_ids, ...started.map(f=>f.id)])]
+          .filter(id => !period.omitted?.includes(id));
+      }
+      period.accepted = true;
+    }
     session.rows.set(date, projectDay(lib, state, date));
     session.next = addDays(date, 1);
   }
@@ -1891,8 +2020,7 @@ export function hasUnmarkedMeals(lib, s, date, now = today(s.profile?.zone)) {
     p.start <= date && date < periodEnd(s, p));
   if (!period && !s.menus[date]?.length) return false;
 
-  const rows = s.diary.filter(row => row.source_day === date ||
-    (!row.source_day && row.day === date));
+  const rows = s.diary.filter(row => row.day === date);
   const documentedSlots = new Set(rows.filter(row => row.slot && row.slot !== "-").map(row => row.slot));
   const manualMeals = new Set(rows.filter(row => !row.slot || row.slot === "-")
     .map(row => JSON.stringify([row.status, [...row.ingredients].sort(), row.name]))).size;

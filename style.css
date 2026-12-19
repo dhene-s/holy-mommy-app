@@ -551,3 +551,12 @@ nav {
 .diary-status { margin-block: .65rem; }
 .diary-comment { white-space: pre-wrap; }
 #doctor-review { scroll-margin-top: 6rem; }
+
+#delete-confirm {
+  width: min(90vw, 26rem);
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  color: inherit;
+  font: inherit;
+}
+#delete-confirm::backdrop { background: rgb(56 49 62 / 35%); }

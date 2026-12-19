@@ -68,6 +68,8 @@ export async function makePDF(lib, s) {
       11,
     );
     line("Продукт / блюдо: " + r.name);
+    if (r.dish) line("Блюдо: " + r.dish);
+    if (r.preparation) line("Приготовление: " + r.preparation);
     line(
       "Форма: " +
         (r.form || "-") +
