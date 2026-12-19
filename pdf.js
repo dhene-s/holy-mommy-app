@@ -74,7 +74,7 @@ export async function makePDF(lib, s) {
       "Форма: " +
         (r.form || "-") +
         " | Фактически съели: " +
-        (["eaten", "offered"].includes(r.status) ? r.quantity || "-" : "-"),
+        (["eaten", "offered"].includes(r.status) ? (r.quantity && r.quantity !== "-" ? r.quantity : "Не указан") : "-"),
     );
     line("Отмеченные симптомы: " + ([...new Set([r.reaction,...(r.symptom_codes || [])])].filter(Boolean).join(", ") || "-"));
     for (const decision of reactionReviewsForRow(s,r)) {

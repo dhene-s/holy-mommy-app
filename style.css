@@ -548,6 +548,9 @@ nav {
   word-break: normal;
   hyphens: none;
 }
+@media (max-width: 334px) {
+  .pdf-actions button { padding-inline: 0; }
+}
 .diary-status { margin-block: .65rem; }
 .diary-comment { white-space: pre-wrap; }
 #doctor-review { scroll-margin-top: 6rem; }

@@ -746,7 +746,7 @@ app.addEventListener("submit", event => {
   output.hidden = false;
 });
 
-function foodPreparation(item, date, allowed) {
+function preparationChoices(item, date, allowed) {
   const profile = active() ? s.profile : null;
   const early = Boolean(profile && E.earlyStartRequired(profile, date));
   const standardStart = !profile || E.months(profile.born, date) >= POLICY.readiness.standard_months;
@@ -759,6 +759,11 @@ function foodPreparation(item, date, allowed) {
     const piece = choices.findIndex(([heading]) => heading.includes("Мягкие кусочки"));
     if (piece > 0) choices.unshift(...choices.splice(piece, 1));
   }
+  return {choices,early,prepared,profile,standardStart,skills};
+}
+
+function foodPreparation(item,date,allowed) {
+  const {choices,early,prepared,profile,standardStart,skills}=preparationChoices(item,date,allowed);
   const note = early && allowed
     ? '<p class="muted">При раннем старте используйте только форму, которую одобрил педиатр. Возраст на упаковке должен подходить.</p>'
     : "";
@@ -1110,7 +1115,7 @@ function renderMeal(arg, projection) {
       ? button("✅ Поели", `ate:${d}|${id}`, "primary") +
         button("Пропустили день", `skipChoice:${d}|${id}`) +
         button("Отказался", `refuse:${d}|${id}`) +
-        button("Ели другой продукт", `other:${d}|${id}`)
+        button("Поели другое", `other:${d}|${id}`)
       : `<p>${projection ? "Только просмотр. Дневник не изменяется." : d > day() ? "Будущий день: только просмотр. Дата и дневник не изменяются." : "Этот приём уже отмечен."}</p>`) +
     `<a class="button" href="#${projection ? "plan/" + projection.start : "today/" + d}">${projection ? "← К прогнозу месяца" : "← К меню дня"}</a>`;
 }
@@ -1376,6 +1381,31 @@ async function renderPlan(selected) {
   calendar.ontoggle();
 }
 
+function monthFoods(date) {
+  if (!E.validDate(date)) return [];
+  const period=s.periods.find(p=>p.accepted && (p.anchor_pending ? date===day() :
+    p.start<=date && date<E.periodEnd(s,p)));
+  if (!period) return [];
+  return [...new Set([...(period.initial_ids||[]),...period.ids])]
+    .filter(id=>idx.has(id) && !period.omitted?.includes(id) && !period.excluded_ids?.includes(id));
+}
+
+function entrySuggestions(ids,date) {
+  if (!E.validDate(date)) return "";
+  return ids.map(id=>{
+    const item=idx.get(id);
+    if (!item) return "";
+    const title=item.name==="кукурузная крупа" ? "Кукурузная каша" : cap(item.name);
+    if (!E.eligible(lib,s,item,date))
+      return `<p class="notice">${cap(item.name)}. Можно записать фактическое кормление. Рекомендации сейчас недоступны.</p>`;
+    const {choices}=preparationChoices(item,date,true);
+    return `<details class="card-topic"><summary>${title} · приготовление и подача</summary>
+      <button type="button" data-fill="dish" value="${title}">Указать блюдо «${title}»</button>
+      ${choices.map(([label,...notes])=>`<p><button type="button" data-fill="preparation" value="${esc(label)}">${esc(label)}</button></p>
+      ${notes.map(note=>`<p>${esc(note)}</p>`).join("")}`).join("")}</details>`;
+  }).join("");
+}
+
 function renderEntry() {
  const d=s.draft?.type==="entry"?s.draft:null;if(!d){go("diary");return;}
  d.originDay ||= d.day;
@@ -1401,11 +1431,55 @@ function renderEntry() {
  const remove = d.editID ? button("Удалить запись","deleteEntry") +
    `<dialog id="delete-confirm"><p>Удалить запись о кормлении? Прогресс знакомства и будущий план будут автоматически пересчитаны</p>${button("Отмена","cancelDelete")}${button("Удалить","confirmDelete","primary")}</dialog>` : "";
  const chips=()=>d.consumed_ids.map(id=>`<span class="food-chip">${cap(idx.get(id)?.name)} ${button("×",`removeIngredient:${id}`)}</span>`).join("");
- app.innerHTML=title("Дневник","Что получилось попробовать?")+`<form id="entry">${d.consumption_unknown?'<label><input name="confirm_ate" type="checkbox" required>Подтверждаю, что ребёнок действительно съел продукт</label>':""}${field("Дата","date",d.day,"date",`required max="${day()}"`)}${extra}<label>Продукты</label>${d.planned?`<div class="food-chips">${chips()}</div>${button("Изменить состав","editComposition")}`:field("Фактически съели (через запятую)","name",d.name,"text",'required maxlength="5000"')}<div id="urgent" class="emergency" hidden></div>${select("Реакция","reaction",reactions.map(r=>[r,r]),displayedReaction)}<details><summary>Дополнительные симптомы</summary>${symptomChoices.map(symptom=>`<label><input type="checkbox" name="symptom_codes" value="${esc(symptom)}" ${selectedSymptoms.includes(symptom) ? "checked" : ""}> ${esc(symptom)}</label>`).join("")}</details><div id="reaction-advice" class="notice lavender" hidden></div><fieldset><legend>Форма подачи</legend>${["Пюре","Кусочки"].map(v=>`<label><input name="serving" type="checkbox" value="${v}" ${selectedForms.includes(v.toLocaleLowerCase("ru"))?"checked":""}>${v}</label>`).join("")}</fieldset><details><summary>Указать съеденный объём</summary>${field("Фактическое количество", "quantity", d.quantity === "-" ? "" : d.quantity || "", "text", 'maxlength="100"')}</details><label for="symptoms">Комментарий (необязательно)</label><textarea id="symptoms" name="symptoms" maxlength="5000">${esc(d.symptoms||d.extra_comment||"")}</textarea><label for="suspected">Продукт на проверку врачу (необязательно)</label><input id="suspected" name="suspected_name" list="suspected-options" value="${esc(d.suspected_name||idx.get(d.suspected)?.name||"")}" maxlength="500"><datalist id="suspected-options"></datalist><div id="reaction-photo" hidden><details><summary>Фото реакции — по желанию</summary><label for="photo">Фото только на устройстве</label><input id="photo" type="file" accept="image/jpeg,image/png,image/webp"><label><input type="checkbox" id="photo-consent">Разрешаю сохранить выбранное фото в дневнике</label>${d.photo?"<p>Фото сохранено в черновике</p><button type=button data-action=removePhoto>Удалить фото</button>":""}</details></div><button class="primary" type="submit">Сохранить</button><a class="button" href="#${esc(d.returnRoute||(d.mealID?"meal/"+encodeURIComponent(d.originDay+"|"+d.mealID):"diary"))}">Назад</a>${remove}</form>`;
+ const manual = field("Фактически съели (через запятую)","name",d.picker?d.searchText||"":d.name,"text",'maxlength="5000"');
+ const picker = `<fieldset><legend>Продукты согласованного плана</legend><div id="month-foods"></div>
+   <button type="button" id="more-foods">Другое</button>
+   <div id="food-search" ${d.searchOpen?"":"hidden"}>${manual}</div></fieldset>`;
+ app.innerHTML=title("Дневник","Что получилось попробовать?")+`<form id="entry">${d.consumption_unknown?'<label><input name="confirm_ate" type="checkbox" required>Подтверждаю, что ребёнок действительно съел продукт</label>':""}${field("Дата","date",d.day,"date",`required max="${day()}"`)}${extra}<label>Продукты</label>${d.planned?`<div class="food-chips">${chips()}</div>${button("Изменить состав","editComposition")}`:d.picker?picker:manual}<div id="entry-options"></div><div id="urgent" class="emergency" hidden></div>${select("Реакция","reaction",reactions.map(r=>[r,r]),displayedReaction)}<details><summary>Дополнительные симптомы</summary>${symptomChoices.map(symptom=>`<label><input type="checkbox" name="symptom_codes" value="${esc(symptom)}" ${selectedSymptoms.includes(symptom) ? "checked" : ""}> ${esc(symptom)}</label>`).join("")}</details><div id="reaction-advice" class="notice lavender" hidden></div><fieldset><legend>Форма подачи</legend>${["Пюре","Кусочки"].map(v=>`<label><input name="serving" type="checkbox" value="${v}" ${selectedForms.includes(v.toLocaleLowerCase("ru"))?"checked":""}>${v}</label>`).join("")}</fieldset><details><summary>Указать съеденный объём</summary><p class="muted">Можно оставить пустым.</p>${field("Фактическое количество", "quantity", d.quantity === "-" ? "" : d.quantity || "", "text", 'maxlength="100"')}</details><label for="symptoms">Комментарий (необязательно)</label><textarea id="symptoms" name="symptoms" maxlength="5000">${esc(d.symptoms||d.extra_comment||"")}</textarea><label for="suspected">Продукт на проверку врачу (необязательно)</label><input id="suspected" name="suspected_name" list="suspected-options" value="${esc(d.suspected_name||idx.get(d.suspected)?.name||"")}" maxlength="500"><datalist id="suspected-options"></datalist><div id="reaction-photo" hidden><details><summary>Фото реакции — по желанию</summary><label for="photo">Фото только на устройстве</label><input id="photo" type="file" accept="image/jpeg,image/png,image/webp"><label><input type="checkbox" id="photo-consent">Разрешаю сохранить выбранное фото в дневнике</label>${d.photo?"<p>Фото сохранено в черновике</p><button type=button data-action=removePhoto>Удалить фото</button>":""}</details></div><button class="primary" type="submit">Сохранить</button><a class="button" href="#${esc(d.returnRoute||(d.mealID?"meal/"+encodeURIComponent(d.originDay+"|"+d.mealID):"diary"))}">Назад</a>${remove}</form>`;
  const form=$("#entry");
+ function drawFoods(){
+   const choices=monthFoods(d.day);
+   const selected=d.selectedFoods || [];
+   const outside=selected.filter(id=>!choices.includes(id));
+   const choice=id=>`<label><input type="checkbox" name="monthFood" value="${esc(id)}" ${selected.includes(id)?"checked":""}>${cap(idx.get(id)?.name)}</label>`;
+   $("#month-foods").innerHTML=(choices.map(choice).join("") || "<p>На эту дату нет согласованного списка.</p>") +
+     (outside.length ? "<p>Выбрано дополнительно</p>"+outside.map(choice).join("") : "");
+ }
+ if(d.picker){
+   drawFoods();
+   $("#more-foods").onclick=()=>{
+     d.searchOpen=true;
+     $("#food-search").hidden=false;
+     form.elements.namedItem("name").focus();
+     persist().catch(errorMessage);
+   };
+ }
+ $("#entry-options").onclick=event=>{
+   const option=event.target.closest("[data-fill]");
+   if(!option)return;
+   const input=form.elements.namedItem(option.dataset.fill);
+   input.value=option.value;
+   input.dispatchEvent(new Event("input",{bubbles:true}));
+ };
+ let previousOptions;
+ function updateOptions(){
+   if(d.planned)return;
+   const ids=actualIDs(), signature=JSON.stringify([ids,d.day]);
+   if(signature===previousOptions)return;
+   previousOptions=signature;
+   $("#entry-options").innerHTML=entrySuggestions(ids,d.day);
+ }
+
  function actualIDs(){if(d.planned)return d.consumed_ids;if(d.editID&&d.name===d.originalName)return d.ingredients;return [...new Set(E.split(d.name).flatMap(n=>{const r=E.recognizeName(lib,n);return r.status==="resolved"?E.ingredients(lib,r.matches[0].id):[]}))];}
- function advice(){const guide=reactionAdvice();$("#urgent").hidden=!guide.urgent;$("#urgent").textContent=guide.urgent?guide.text:"";$("#reaction-advice").hidden=!guide.text||guide.urgent;$("#reaction-advice").textContent=guide.text;$("#reaction-photo").hidden=d.planned&&!d.editID&&d.reaction==="Нет реакции"&&!d.symptom_codes?.length&&!guide.urgent;$("#suspected-options").innerHTML=actualIDs().map(id=>`<option value="${esc(idx.get(id)?.name)}">`).join("");}
- form.oninput=(event)=>{const f=new FormData(form);Object.assign(d,{day:f.get("date"),slot:f.get("slot"),dish:f.get("dish"),preparation:f.get("preparation"),status:f.get("result"),name:d.planned?d.name:f.get("name"),form:f.getAll("serving").join(", ")||(event?.target?.name==="serving"?"-":d.form||"-"),reaction:event?.target?.name==="reaction" ? f.get("reaction") : d.reaction,symptom_codes:f.getAll("symptom_codes"),quantity:f.get("quantity")?.trim()||"-",symptoms:f.get("symptoms"),suspected_name:f.get("suspected_name")});advice();persist().catch(errorMessage);};form.onchange=form.oninput;advice();
+ function advice(){updateOptions();const guide=reactionAdvice();$("#urgent").hidden=!guide.urgent;$("#urgent").textContent=guide.urgent?guide.text:"";$("#reaction-advice").hidden=!guide.text||guide.urgent;$("#reaction-advice").textContent=guide.text;$("#reaction-photo").hidden=d.planned&&!d.editID&&d.reaction==="Нет реакции"&&!d.symptom_codes?.length&&!guide.urgent;$("#suspected-options").innerHTML=actualIDs().map(id=>`<option value="${esc(idx.get(id)?.name)}">`).join("");}
+ form.oninput=(event)=>{
+   const f=new FormData(form);
+   if (d.picker) {
+     d.selectedFoods=f.getAll("monthFood");
+     d.searchText=f.get("name");
+     d.name=[...new Set([...d.selectedFoods.map(id=>idx.get(id).name),...E.split(d.searchText)])].join(", ");
+   }
+   Object.assign(d,{day:f.get("date"),slot:f.get("slot"),dish:f.get("dish"),preparation:f.get("preparation"),status:f.get("result"),name:d.planned||d.picker?d.name:f.get("name"),form:f.getAll("serving").join(", ")||(event?.target?.name==="serving"?"-":d.form||"-"),reaction:event?.target?.name==="reaction" ? f.get("reaction") : d.reaction,symptom_codes:f.getAll("symptom_codes"),quantity:f.get("quantity")?.trim()||"-",symptoms:f.get("symptoms"),suspected_name:f.get("suspected_name")});if(d.picker&&event.target.name==="date")drawFoods();advice();persist().catch(errorMessage);};form.onchange=form.oninput;advice();
  $("#photo").onchange=e=>run(async()=>{if(!$("#photo-consent").checked){e.target.value="";throw Error("Сначала разрешите локальное хранение выбранного фото");}d.photo=await localPhoto(e.target.files[0]);await persist();announce("Фото сохранено только на устройстве");});
  form.onsubmit=e=>{e.preventDefault();run(async()=>{
   if (s.draft !== d) return;
@@ -1497,7 +1571,7 @@ function diaryEntry(row) {
     ${row.dish ? `<p>Состав: ${esc(row.name)}</p>` : ""}
     ${row.preparation ? `<p>Приготовление: ${esc(row.preparation)}</p>` : ""}
     <p><strong>Форма подачи:</strong> ${esc(row.form && row.form !== "-" ? row.form : "не указана")}</p>
-    <p><strong>Количество:</strong> ${esc(row.quantity && row.quantity !== "-" ? row.quantity : "не указано")}</p>
+    <p><strong>Количество:</strong> ${esc(row.quantity && row.quantity !== "-" ? row.quantity : "Не указан")}</p>
     <p><strong>Отмеченные симптомы:</strong> ${esc(values.join(", ") || "не указаны")}</p>
     ${row.comment ? `<p><strong>Комментарий:</strong> <span class="diary-comment">${esc(row.comment)}</span></p>` : ""}
     ${row.photo ? `<p><strong>Фото:</strong></p><img class="diary-photo" src="${row.photo}" alt="Фото к записи">` : ""}
@@ -1999,6 +2073,8 @@ app.addEventListener("click", (e) => {
         mealID: id,
         slot: m.slot,
         planned: action !== "other",
+        picker: action === "other" && app.dataset.screen === "meal",
+        selectedFoods: [],
         returnRoute: location.hash.slice(1),
         name: action !== "other" ? m.name : "",
         ids: m.ingredients,

@@ -1004,8 +1004,44 @@ function recoverEarlyAgreement(s) {
     if (recorded) s.profile.early_doctor_confirmed = recorded.answer;
   }
 }
+// Repair references, never merge two feedings. Unknown foods are stored as text.
+function repairFoodLinks(lib,s) {
+  let changed = false;
+  for (const row of s.diary) {
+    if (!row.unplanned || !row.name || !Array.isArray(row.ingredients) || row.consumption_unknown) continue;
+    const terms = split(row.name);
+    if (terms.length === 1 && row.ingredients.length === 1) continue;
+    const foods = terms.map(term=>recognizeName(lib,term));
+    const unique = [...new Set(row.ingredients)];
+    for (const result of foods) {
+      if (result.status !== "resolved" || result.method === "inflection") continue;
+      const item = result.matches[0];
+      if (item.ingredients || unique.includes(item.id)) continue;
+      if (terms.length === 1 && unique.length) continue;
+      unique.push(item.id);
+      if (terms.length === 1) row.dish_id=item.id;
+    }
+    if (JSON.stringify(unique) !== JSON.stringify(row.ingredients)) {
+      row.ingredients=unique;
+      if (!noReaction(row) && !row.suspected?.length) row.suspected=[...unique];
+      row.newIDs=unique.filter(id=>!known(lib,s,addDays(row.day,-1)).has(id));
+      changed=true;
+    }
+  }
+  for (const issue of s.unknown_reactions || []) {
+    if (issue.resolvedID) continue;
+    const result=recognizeName(lib,issue.term);
+    if (result.status!=="resolved" || result.method==="inflection" || result.matches[0].ingredients) continue;
+    const id=result.matches[0].id;
+    issue.resolvedID=id;
+    if (!["excluded","deferred"].includes(s.decisions[id])) s.decisions[id]="pending";
+    changed=true;
+  }
+  return changed;
+}
+
 export function upgradePlanning(lib, s, from = today(s.profile?.zone)) {
-  let repaired = false;
+  let repaired = repairFoodLinks(lib,s);
   for (const row of s.diary) {
     if (row.source_meal_id || row.source_day ||
         (/^\d{4}-\d{2}-\d{2}:/.test(row.token) && row.token !== row.day + ":" + row.slot)) {
@@ -1140,6 +1176,7 @@ export function nextIntroduction(lib, s, p, day) {
     .filter((f) => introduction(lib, s, f.id, day).status === "introducing")
     .sort(
       (a, b) =>
+        (introduction(lib,s,b.id,day).last || "").localeCompare(introduction(lib,s,a.id,day).last || "") ||
         introduction(lib, s, b.id, day).count -
         introduction(lib, s, a.id, day).count,
     );
@@ -1559,7 +1596,7 @@ export function record(
     day,
     name: name || meal?.name || "-",
     form: form.trim() || "-",
-    quantity: quantity.trim() || "-",
+    quantity: quantity?.trim() || "-",
     reaction: reaction.trim() ? reaction : "-",
     ...(symptomCodes.length ? {symptom_codes: [...symptomCodes]} : {}),
     comment,
